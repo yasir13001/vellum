@@ -1,0 +1,15 @@
+# This project is developed and deployed on both Windows and Linux, so line
+# endings are normalized to LF in the repository to keep diffs and shell scripts
+# identical across hosts.
+* text=auto eol=lf
+
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+*.docx binary
+*.xlsx binary
+*.pptx binary
+*.pdf binary
+*.png binary
+*.ico binary
