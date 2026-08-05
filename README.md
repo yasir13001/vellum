@@ -15,8 +15,8 @@ part that is actually novel — the versioning, merge workflow, and access contr
 | M1 | Auth: registration, JWT sessions, roles, admin approval and password reset | ✅ done |
 | M2 | Content-addressed blob store, repositories, branches, commits | ✅ done |
 | M3 | Structural `.docx` diff engine | ✅ done |
-| M4 | Three-way merge + conflict resolution | ⏳ next |
-| M5 | Web UI (Jinja2 + HTMX + Alpine.js) | ⏳ |
+| M4 | Three-way merge + conflict resolution | ✅ done |
+| M5 | Web UI (Jinja2 + HTMX + Alpine.js) | ⏳ next |
 | M6 | Collabora CODE integration via a WOPI host | ⏳ |
 | M7 | `.xlsx`, `.pdf`, `.pptx` handlers | ⏳ |
 | M8 | mDNS LAN discovery + WebSocket presence | ⏳ |
@@ -183,6 +183,56 @@ history renders without re-parsing documents. Two deliberate constraints:
 
 The same block model is what the three-way merge (M4) operates on, so adding a
 format means writing one extractor rather than a second diff and merge engine.
+
+## Branch-and-merge workflow (M4)
+
+The merge is `diff3` applied to document blocks. Both branches are diffed against
+their **merge base** — the last commit they agreed on — which is what makes the
+distinction that matters: comparing the two branches to each other can only say
+*"these differ"*; comparing both to their common ancestor says *who changed what*.
+
+| Situation | Outcome |
+|---|---|
+| Only one branch touched a block | That edit is taken. No human involvement. |
+| Both made the *same* edit | Taken once. Not a conflict, not duplicated. |
+| Both edited the block differently | **Conflict** |
+| One edited, the other deleted | **Conflict** — keeping it resurrects deleted content, dropping it discards an edit |
+| Both inserted different content at the same point | **Conflict** |
+| Target branch never moved | **Fast-forward** — the pointer advances, no merge commit |
+
+**Nothing is auto-resolved when both sides touched the same block.** Silently picking
+a winner is the worst thing a system like this can do: the loser's work vanishes
+with no trace.
+
+Conflicts are resolved by choosing `ours`, `theirs`, `base`, or `manual` with typed
+text — so a reviewer can write a combined sentence rather than discarding one side
+wholesale. Choosing the side that deleted a block is how "accept the deletion" is
+expressed.
+
+Two safeguards worth calling out:
+
+- **Analysis is pinned to three commits.** A merge waiting on human resolution can go
+  stale, so completing it re-checks that both branches are still where the analysis
+  assumed and refuses otherwise — it will not merge a version nobody reviewed.
+- **The merged file is a real document.** Rather than synthesising a `.docx` from
+  scratch (losing styles, numbering, headers), the merge is applied *to the target
+  branch's actual document*: paragraphs are rewritten, inserted or removed in place,
+  so formatting the merge did not touch survives.
+
+Known limits, scoped rather than faked: table *cell text* merges, but a row added on
+one branch is not grafted into the other's table; and a paragraph's formatting
+follows the target branch's document.
+
+### API surface (M4)
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/repositories/{id}/merges` | List merge requests |
+| `POST` | `/repositories/{id}/merges` | Analyse a merge (writes nothing) |
+| `GET` | `/repositories/{id}/merges/{mid}` | Status and conflict list |
+| `POST` | `/repositories/{id}/merges/{mid}/resolve` | Record decisions (partial allowed) |
+| `POST` | `/repositories/{id}/merges/{mid}/complete` | Apply and move the target branch |
+| `POST` | `/repositories/{id}/merges/{mid}/abandon` | Discard the merge request |
 
 ## Database migrations
 

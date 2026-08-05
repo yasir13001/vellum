@@ -122,7 +122,7 @@ async def get_commit(session: AsyncSession, commit_id: uuid.UUID) -> Commit:
 # ---------------------------------------------------------------- blob helpers
 
 
-async def _record_blob(session: AsyncSession, stored: StoredBlob, store: BlobStore) -> Blob:
+async def record_blob(session: AsyncSession, stored: StoredBlob, store: BlobStore) -> Blob:
     """Upsert the metadata row for a stored blob.
 
     Deduplication means the row usually already exists; when it does, the bytes
@@ -228,7 +228,7 @@ async def create_repository(
         raise DuplicateNameError(f"a repository named {name!r} already exists")
 
     stored, store = _store_upload(data, file_type=file_type, store=store)
-    blob = await _record_blob(session, stored, store)
+    blob = await record_blob(session, stored, store)
 
     repository = Repository(
         name=name,
@@ -290,7 +290,7 @@ async def commit_to_branch(
     if parent is not None and parent.content_hash == stored.content_hash:
         return parent, False
 
-    blob = await _record_blob(session, stored, store)
+    blob = await record_blob(session, stored, store)
 
     commit = Commit(
         repository_id=repository.id,

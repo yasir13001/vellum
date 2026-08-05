@@ -5,6 +5,7 @@ Alembic autogenerate and for ``create_all`` in tests.
 """
 
 from app.models.base import Base
+from app.models.merge import MergeRequest, MergeStatus
 from app.models.repository import (
     DEFAULT_BRANCH_NAME,
     Blob,
@@ -22,6 +23,8 @@ __all__ = [
     "Branch",
     "Commit",
     "CommitParent",
+    "MergeRequest",
+    "MergeStatus",
     "Repository",
     "Session",
     "User",
