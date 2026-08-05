@@ -12,6 +12,7 @@ pointing at bytes that do not exist.
 
 from __future__ import annotations
 
+import logging
 import re
 import uuid
 from typing import BinaryIO
@@ -19,6 +20,7 @@ from typing import BinaryIO
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app import diffing
 from app.models.repository import (
     DEFAULT_BRANCH_NAME,
     Blob,
@@ -37,6 +39,8 @@ from app.storage.filetypes import (
     file_type_from_name,
     validate_content,
 )
+
+logger = logging.getLogger(__name__)
 
 # Same shape as a git ref: no spaces, no leading punctuation, no path tricks.
 BRANCH_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$")
@@ -151,6 +155,28 @@ def _store_upload(
         return store.put_bytes(data), store
     except BlobTooLargeError as exc:
         raise ValidationError(str(exc)) from exc
+
+
+def _summarize_change(
+    *, parent_data: bytes | None, new_data: bytes, file_type: FileType
+) -> dict | None:
+    """Compute the diff stored on a commit, or None when there is nothing to store.
+
+    Diffing is best-effort by design: a document the parser chokes on must still
+    be committable, because the user's file is the thing that matters and losing
+    a save over an unreadable diff would be the worse failure. The reason is
+    recorded on the commit so the UI can explain the missing diff.
+    """
+    if parent_data is None or not diffing.supports(file_type):
+        return None
+
+    try:
+        return diffing.diff_documents(parent_data, new_data, file_type).to_dict()
+    except diffing.DocumentParseError as exc:
+        return {"format": file_type.value, "error": str(exc)}
+    except Exception as exc:  # noqa: BLE001 - never block a save on diff failure
+        logger.exception("diff failed for a .%s commit", file_type.value)
+        return {"format": file_type.value, "error": f"diff could not be computed: {exc}"}
 
 
 # ------------------------------------------------------------------- mutations
@@ -271,6 +297,11 @@ async def commit_to_branch(
         author_id=author.id,
         message=message,
         content_hash=blob.content_hash,
+        diff_json=_summarize_change(
+            parent_data=store.get_bytes(parent.content_hash) if parent is not None else None,
+            new_data=data,
+            file_type=repository.file_type,
+        ),
     )
     session.add(commit)
     await session.flush()
@@ -449,6 +480,55 @@ async def is_ancestor(
 async def count_commits(session: AsyncSession, repository_id: uuid.UUID) -> int:
     stmt = select(func.count()).select_from(Commit).where(Commit.repository_id == repository_id)
     return int((await session.execute(stmt)).scalar_one())
+
+
+async def diff_commits(
+    session: AsyncSession,
+    *,
+    repository: Repository,
+    base_commit_id: uuid.UUID,
+    other_commit_id: uuid.UUID,
+    store: BlobStore | None = None,
+) -> diffing.DiffResult:
+    """Structural diff between any two commits of one repository."""
+    if not diffing.supports(repository.file_type):
+        raise ValidationError(
+            f"structural diffing is not implemented for .{repository.file_type.value} files yet"
+        )
+
+    store = store or get_blob_store()
+    base = await get_commit(session, base_commit_id)
+    other = await get_commit(session, other_commit_id)
+    for commit in (base, other):
+        if commit.repository_id != repository.id:
+            raise NotFoundError("commit not found in this repository")
+
+    try:
+        return diffing.diff_documents(
+            store.get_bytes(base.content_hash),
+            store.get_bytes(other.content_hash),
+            repository.file_type,
+        )
+    except diffing.DocumentParseError as exc:
+        raise ValidationError(str(exc)) from exc
+
+
+async def resolve_revision(
+    session: AsyncSession, repository: Repository, revision: str
+) -> Commit:
+    """Resolve a branch name or a commit id to a commit, like a git revision."""
+    try:
+        commit_id = uuid.UUID(revision)
+    except ValueError:
+        branch = await get_branch(session, repository.id, revision)
+        return await get_commit(session, branch.head_commit_id)
+
+    commit = await session.get(Commit, commit_id)
+    if commit is not None and commit.repository_id == repository.id:
+        return commit
+    # A UUID that is not a commit here may still be a (weirdly named) branch.
+    branch = await get_branch(session, repository.id, revision)
+    return await get_commit(session, branch.head_commit_id)
 
 
 def read_commit_content(commit: Commit, store: BlobStore | None = None) -> bytes:

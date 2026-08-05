@@ -273,6 +273,39 @@ async def get_commit(
     return CommitOut.from_commit(commit)
 
 
+@router.get("/{repository_id}/diff")
+async def diff(
+    repository_id: uuid.UUID,
+    _: CurrentUser,
+    session: DbSession,
+    base: Annotated[str, Query(description="Branch name or commit id")],
+    other: Annotated[str, Query(description="Branch name or commit id")],
+):
+    """Structural diff between two revisions — the `git diff` view.
+
+    Both sides accept a branch name or a commit id, so the UI can compare a
+    branch against main without first resolving heads itself.
+    """
+    try:
+        repository = await repo_service.get_repository(session, repository_id)
+        base_commit = await repo_service.resolve_revision(session, repository, base)
+        other_commit = await repo_service.resolve_revision(session, repository, other)
+        result = await repo_service.diff_commits(
+            session,
+            repository=repository,
+            base_commit_id=base_commit.id,
+            other_commit_id=other_commit.id,
+        )
+    except repo_service.RepositoryError as exc:
+        raise _http_error(exc) from exc
+
+    return {
+        "base": {"revision": base, "commit_id": str(base_commit.id)},
+        "other": {"revision": other, "commit_id": str(other_commit.id)},
+        **result.to_dict(),
+    }
+
+
 # ---------------------------------------------------------------------- content
 
 

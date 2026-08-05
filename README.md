@@ -14,8 +14,8 @@ part that is actually novel — the versioning, merge workflow, and access contr
 |---|---|---|
 | M1 | Auth: registration, JWT sessions, roles, admin approval and password reset | ✅ done |
 | M2 | Content-addressed blob store, repositories, branches, commits | ✅ done |
-| M3 | Structural `.docx` diff engine | ⏳ next |
-| M4 | Three-way merge + conflict resolution | ⏳ |
+| M3 | Structural `.docx` diff engine | ✅ done |
+| M4 | Three-way merge + conflict resolution | ⏳ next |
 | M5 | Web UI (Jinja2 + HTMX + Alpine.js) | ⏳ |
 | M6 | Collabora CODE integration via a WOPI host | ⏳ |
 | M7 | `.xlsx`, `.pdf`, `.pptx` handlers | ⏳ |
@@ -138,7 +138,51 @@ into, which is what makes first-parent history and merge-base lookup well define
 | `POST` | `/repositories/{id}/commits` | Save a new version |
 | `GET` | `/repositories/{id}/commits/{id}` | One commit's metadata |
 | `GET` | `/repositories/{id}/commits/{id}/content` | Download that exact version |
+| `GET` | `/repositories/{id}/diff` | Structural diff between two revisions |
 | `GET` | `/repositories/{id}/content` | Download a branch's current version |
+
+## Structural diffing (M3)
+
+Office files are ZIP archives of XML, so a byte diff is useless — resaving an
+untouched document changes compression and part ordering without changing a word.
+Documents are instead reduced to an ordered list of **blocks** (a paragraph, a table
+cell, later a spreadsheet cell) and compared at that level.
+
+Blocks are aligned with `difflib.SequenceMatcher` rather than by position, which is
+what makes an inserted paragraph read as *one addition* instead of rewriting every
+paragraph below it. Within a replaced region, old and new blocks are paired by
+similarity, so a reworded sentence comes back as a single edit carrying a word-level
+diff — and unrelated replacement text is *not* paired, avoiding nonsense word diffs.
+
+Table cells are extracted too. `python-docx`'s `Document.paragraphs` skips tables
+entirely, which would silently miss most of the content in a typical report.
+
+A real edit produces output like:
+
+```
+summary: +1 ~3
+
+[modified] Paragraph 3 (paragraph)
+           Revenue grew by [-5%-] {+12%+} compared with the previous quarter.
+[modified] Paragraph 4 (paragraph)
+           Costs remained flat across [-all-] {+most+} departments.
+[added   ] Paragraph 5 (paragraph)
+           + A one-off restructuring charge is excluded from these figures.
+[modified] Table 1, row 2, column 2 (table-cell)
+           [-1200-] {+1450+}
+```
+
+Every commit stores this diff against its first parent in `commits.diff_json`, so
+history renders without re-parsing documents. Two deliberate constraints:
+
+- **Diffing never blocks a save.** If a document cannot be parsed, the commit still
+  succeeds and the reason is recorded on the commit. Losing a user's save because a
+  diff failed would be the worse outcome.
+- **Change lists are capped** at 500 entries with the true total reported, so
+  rewriting a large document cannot put an unbounded blob in the database.
+
+The same block model is what the three-way merge (M4) operates on, so adding a
+format means writing one extractor rather than a second diff and merge engine.
 
 ## Database migrations
 
