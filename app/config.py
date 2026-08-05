@@ -50,6 +50,18 @@ class Settings(BaseSettings):
 
     min_password_length: int = 8
 
+    # Argon2id cost. The defaults are argon2-cffi's own recommended parameters;
+    # they are exposed because the right cost depends on the server hardware, and
+    # because the test suite would otherwise spend most of its time hashing.
+    # Never lower these on a real deployment.
+    argon2_time_cost: int = 3
+    argon2_memory_cost_kib: int = 65536
+    argon2_parallelism: int = 4
+
+    # Upload ceiling per document version. Office files are rarely this big; the
+    # limit exists so one user cannot fill the server's disk in a single request.
+    max_upload_mb: int = 100
+
     # HS256 keys shorter than the 256-bit hash output weaken every token issued
     # (RFC 7518 §3.2). Refuse to start rather than warn on each signature.
     MIN_SECRET_KEY_LENGTH: ClassVar[int] = 32
@@ -72,6 +84,14 @@ class Settings(BaseSettings):
     @property
     def is_sqlite(self) -> bool:
         return self.database_url.startswith("sqlite")
+
+    @property
+    def max_upload_bytes(self) -> int:
+        return self.max_upload_mb * 1024 * 1024
+
+    @property
+    def blob_dir(self) -> Path:
+        return self.storage_dir / "blobs"
 
 
 @lru_cache

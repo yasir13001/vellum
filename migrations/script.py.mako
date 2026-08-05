@@ -11,6 +11,11 @@ from collections.abc import Sequence
 
 import sqlalchemy as sa
 from alembic import op
+
+# Alembic renders JSONB columns as `postgresql.JSONB(astext_type=Text())` with a
+# bare `Text`, which it does not import itself. Importing it here keeps every
+# generated migration runnable without hand-editing.
+from sqlalchemy import Text  # noqa: F401
 ${imports if imports else ""}
 revision: str = ${repr(up_revision)}
 down_revision: str | None = ${repr(down_revision)}

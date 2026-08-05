@@ -5,6 +5,26 @@ Alembic autogenerate and for ``create_all`` in tests.
 """
 
 from app.models.base import Base
+from app.models.repository import (
+    DEFAULT_BRANCH_NAME,
+    Blob,
+    Branch,
+    Commit,
+    CommitParent,
+    Repository,
+)
 from app.models.user import Session, User, UserRole, UserStatus
 
-__all__ = ["Base", "Session", "User", "UserRole", "UserStatus"]
+__all__ = [
+    "DEFAULT_BRANCH_NAME",
+    "Base",
+    "Blob",
+    "Branch",
+    "Commit",
+    "CommitParent",
+    "Repository",
+    "Session",
+    "User",
+    "UserRole",
+    "UserStatus",
+]

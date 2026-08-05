@@ -13,8 +13,8 @@ part that is actually novel — the versioning, merge workflow, and access contr
 | Module | Scope | State |
 |---|---|---|
 | M1 | Auth: registration, JWT sessions, roles, admin approval and password reset | ✅ done |
-| M2 | Content-addressed blob store, repositories, branches, commits | ⏳ next |
-| M3 | Structural `.docx` diff engine | ⏳ |
+| M2 | Content-addressed blob store, repositories, branches, commits | ✅ done |
+| M3 | Structural `.docx` diff engine | ⏳ next |
 | M4 | Three-way merge + conflict resolution | ⏳ |
 | M5 | Web UI (Jinja2 + HTMX + Alpine.js) | ⏳ |
 | M6 | Collabora CODE integration via a WOPI host | ⏳ |
@@ -90,6 +90,55 @@ Tests use a throwaway SQLite file per test and never touch your real database.
 | `PATCH` | `/admin/users/{id}` | Change role or status |
 | `POST` | `/admin/users/{id}/password` | Admin password reset |
 | `POST` | `/admin/users/{id}/sessions/revoke` | Force sign-out everywhere |
+
+## The version-control model (M2)
+
+Modelled directly on Git's object model, adapted for binary office files:
+
+- A **repository** is one logical document (`Q3_Report.docx`) owning a history graph.
+- A **commit** is an immutable snapshot: author, message, timestamp, parents, and the
+  content hash of the file at that point. Nothing is ever updated after insert.
+- A **branch** is a movable named pointer to a commit — the "personal copy" a user
+  checks out before merging back.
+- A **blob** is the file's bytes, stored content-addressed under the SHA-256 of its
+  content. Identical versions are stored **once**, across every repository and branch.
+
+Commits carry parents through a join table rather than a single column, because a
+merge commit has two. Parent *order* is preserved: position 0 is the branch merged
+into, which is what makes first-parent history and merge-base lookup well defined.
+
+### Durability and concurrency
+
+- Blobs are written to a temp file, fsynced, then moved into place with `os.replace`,
+  which is atomic on both NTFS and POSIX. A crash mid-upload leaves a stray temp file
+  (swept at startup), never a truncated blob a commit already points at.
+- The blob is always written **before** the commit row referencing it. The reverse
+  order could leave a commit pointing at bytes that do not exist.
+- Every request runs in one DB transaction, so a commit plus its branch-head move
+  either both land or neither does.
+- Saves can pass `expected_head_id` for **optimistic concurrency**: if someone else
+  committed to the branch in the meantime, the save is rejected with `409` instead of
+  silently overwriting their work.
+- Uploads are validated against their actual bytes, not the filename — a `.xlsx`
+  renamed to `.docx` is rejected at the boundary rather than crashing the diff engine.
+- Re-saving byte-identical content is a no-op, not an empty commit. Document editors
+  fire save events liberally.
+
+### API surface (M2)
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/repositories` | List documents |
+| `POST` | `/repositories` | Create a document from an upload (seeds `main`) |
+| `GET` | `/repositories/{id}` | Detail: branches + commit count |
+| `GET` | `/repositories/{id}/branches` | List branches |
+| `POST` | `/repositories/{id}/branches` | Branch off a branch or a commit |
+| `DELETE` | `/repositories/{id}/branches/{name}` | Delete a branch (not the default) |
+| `GET` | `/repositories/{id}/commits` | History, newest first (`git log`) |
+| `POST` | `/repositories/{id}/commits` | Save a new version |
+| `GET` | `/repositories/{id}/commits/{id}` | One commit's metadata |
+| `GET` | `/repositories/{id}/commits/{id}/content` | Download that exact version |
+| `GET` | `/repositories/{id}/content` | Download a branch's current version |
 
 ## Database migrations
 

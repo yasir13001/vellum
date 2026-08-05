@@ -20,6 +20,12 @@ _TEST_ROOT = Path(tempfile.mkdtemp(prefix="collaborator-tests-"))
 os.environ["COLLAB_SECRET_KEY"] = "test-secret-key-not-for-production"
 os.environ["COLLAB_STORAGE_DIR"] = str(_TEST_ROOT / "storage")
 os.environ["COLLAB_DATABASE_URL"] = f"sqlite+aiosqlite:///{(_TEST_ROOT / 'unused.db').as_posix()}"
+# Argon2 is deliberately slow, which would dominate the runtime of a suite that
+# registers and logs in constantly. Cost is irrelevant to the behaviour under
+# test, so it is turned down here and only here.
+os.environ["COLLAB_ARGON2_TIME_COST"] = "1"
+os.environ["COLLAB_ARGON2_MEMORY_COST_KIB"] = "8"
+os.environ["COLLAB_ARGON2_PARALLELISM"] = "1"
 
 from httpx import ASGITransport, AsyncClient  # noqa: E402
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker  # noqa: E402

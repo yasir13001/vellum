@@ -1,0 +1,461 @@
+"""Repository, branch and commit operations — the git-like core.
+
+Every function here takes an ``AsyncSession`` and leaves committing the
+transaction to the caller (the route), so a whole operation — store blob, write
+commit, move branch head — either lands completely or not at all (§5).
+
+Ordering matters for durability: the blob is written to disk *before* the commit
+row that references it. A crash between the two leaves an unreferenced blob,
+which is harmless and reclaimable. The reverse order would leave a commit
+pointing at bytes that do not exist.
+"""
+
+from __future__ import annotations
+
+import re
+import uuid
+from typing import BinaryIO
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.repository import (
+    DEFAULT_BRANCH_NAME,
+    Blob,
+    Branch,
+    Commit,
+    CommitParent,
+    Repository,
+)
+from app.models.user import User
+from app.storage import get_blob_store
+from app.storage.blobs import BlobStore, BlobTooLargeError, StoredBlob
+from app.storage.filetypes import (
+    FileContentMismatchError,
+    FileType,
+    UnsupportedFileTypeError,
+    file_type_from_name,
+    validate_content,
+)
+
+# Same shape as a git ref: no spaces, no leading punctuation, no path tricks.
+BRANCH_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$")
+REPOSITORY_NAME_PATTERN = re.compile(r"^[^\x00-\x1f/\\:*?\"<>|]{1,255}$")
+
+
+class RepositoryError(Exception):
+    status_code = 400
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.message = message
+
+
+class NotFoundError(RepositoryError):
+    status_code = 404
+
+
+class DuplicateNameError(RepositoryError):
+    status_code = 409
+
+
+class StaleHeadError(RepositoryError):
+    """Someone else committed to this branch since the client last looked.
+
+    This is the optimistic-concurrency check from §5: rather than locking a file
+    for the duration of an edit, a save states which commit it was based on and
+    is rejected if the branch has moved on. Nothing is silently overwritten.
+    """
+
+    status_code = 409
+
+
+class ValidationError(RepositoryError):
+    status_code = 422
+
+
+class ProtectedBranchError(RepositoryError):
+    status_code = 409
+
+
+# --------------------------------------------------------------------- lookups
+
+
+async def get_repository(session: AsyncSession, repository_id: uuid.UUID) -> Repository:
+    repository = await session.get(Repository, repository_id)
+    if repository is None:
+        raise NotFoundError("repository not found")
+    return repository
+
+
+async def list_repositories(session: AsyncSession) -> list[Repository]:
+    stmt = select(Repository).order_by(Repository.name)
+    return list((await session.execute(stmt)).scalars().all())
+
+
+async def get_branch(session: AsyncSession, repository_id: uuid.UUID, name: str) -> Branch:
+    stmt = select(Branch).where(Branch.repository_id == repository_id, Branch.name == name)
+    branch = (await session.execute(stmt)).scalar_one_or_none()
+    if branch is None:
+        raise NotFoundError(f"branch {name!r} not found")
+    return branch
+
+
+async def list_branches(session: AsyncSession, repository_id: uuid.UUID) -> list[Branch]:
+    stmt = (
+        select(Branch).where(Branch.repository_id == repository_id).order_by(Branch.created_at)
+    )
+    return list((await session.execute(stmt)).scalars().all())
+
+
+async def get_commit(session: AsyncSession, commit_id: uuid.UUID) -> Commit:
+    commit = await session.get(Commit, commit_id)
+    if commit is None:
+        raise NotFoundError("commit not found")
+    return commit
+
+
+# ---------------------------------------------------------------- blob helpers
+
+
+async def _record_blob(session: AsyncSession, stored: StoredBlob, store: BlobStore) -> Blob:
+    """Upsert the metadata row for a stored blob.
+
+    Deduplication means the row usually already exists; when it does, the bytes
+    are byte-identical by definition of content addressing, so there is nothing
+    to update.
+    """
+    existing = await session.get(Blob, stored.content_hash)
+    if existing is not None:
+        return existing
+
+    blob = Blob(
+        content_hash=stored.content_hash,
+        storage_path=stored.path.relative_to(store.root).as_posix(),
+        size=stored.size,
+    )
+    session.add(blob)
+    await session.flush()
+    return blob
+
+
+def _store_upload(
+    data: bytes, *, file_type: FileType, store: BlobStore | None = None
+) -> tuple[StoredBlob, BlobStore]:
+    store = store or get_blob_store()
+    try:
+        validate_content(data, file_type)
+    except FileContentMismatchError as exc:
+        raise ValidationError(str(exc)) from exc
+    try:
+        return store.put_bytes(data), store
+    except BlobTooLargeError as exc:
+        raise ValidationError(str(exc)) from exc
+
+
+# ------------------------------------------------------------------- mutations
+
+
+def _validate_repository_name(name: str) -> str:
+    name = name.strip()
+    if not REPOSITORY_NAME_PATTERN.match(name):
+        raise ValidationError(
+            "repository name must be 1-255 characters and must not contain path separators "
+            "or control characters"
+        )
+    return name
+
+
+def _validate_branch_name(name: str) -> str:
+    name = name.strip()
+    if not BRANCH_NAME_PATTERN.match(name) or ".." in name or name.endswith("/"):
+        raise ValidationError(
+            "branch name must start with a letter or digit and may contain only letters, "
+            "digits, '.', '_', '-' and '/'"
+        )
+    return name
+
+
+async def create_repository(
+    session: AsyncSession,
+    *,
+    name: str,
+    filename: str,
+    data: bytes,
+    author: User,
+    description: str | None = None,
+    message: str = "Initial commit",
+    store: BlobStore | None = None,
+) -> tuple[Repository, Branch, Commit]:
+    """Create a document repository seeded with its first version."""
+    name = _validate_repository_name(name)
+
+    try:
+        file_type = file_type_from_name(filename)
+    except UnsupportedFileTypeError as exc:
+        raise ValidationError(str(exc)) from exc
+
+    duplicate = (
+        await session.execute(select(Repository).where(func.lower(Repository.name) == name.lower()))
+    ).scalar_one_or_none()
+    if duplicate is not None:
+        raise DuplicateNameError(f"a repository named {name!r} already exists")
+
+    stored, store = _store_upload(data, file_type=file_type, store=store)
+    blob = await _record_blob(session, stored, store)
+
+    repository = Repository(
+        name=name,
+        description=description,
+        file_type=file_type,
+        owner_id=author.id,
+        default_branch=DEFAULT_BRANCH_NAME,
+    )
+    session.add(repository)
+    await session.flush()
+
+    commit = Commit(
+        repository_id=repository.id,
+        author_id=author.id,
+        message=message,
+        content_hash=blob.content_hash,
+        diff_json=None,  # a root commit has no parent to diff against
+    )
+    session.add(commit)
+    await session.flush()
+
+    branch = Branch(
+        repository_id=repository.id,
+        name=DEFAULT_BRANCH_NAME,
+        head_commit_id=commit.id,
+        created_by_id=author.id,
+    )
+    session.add(branch)
+    await session.flush()
+    return repository, branch, commit
+
+
+async def commit_to_branch(
+    session: AsyncSession,
+    *,
+    repository: Repository,
+    branch: Branch,
+    data: bytes,
+    author: User,
+    message: str,
+    expected_head_id: uuid.UUID | None = None,
+    store: BlobStore | None = None,
+) -> tuple[Commit, bool]:
+    """Save a new version onto ``branch``.
+
+    Returns the commit and whether it is new. Re-saving byte-identical content
+    is treated as a no-op rather than an empty commit — document editors fire
+    save events liberally, and a history full of "no changes" entries is noise.
+    """
+    if expected_head_id is not None and expected_head_id != branch.head_commit_id:
+        raise StaleHeadError(
+            "branch has moved on since this edit began; reload the latest version "
+            "or commit to your own branch"
+        )
+
+    stored, store = _store_upload(data, file_type=repository.file_type, store=store)
+
+    parent = await session.get(Commit, branch.head_commit_id)
+    if parent is not None and parent.content_hash == stored.content_hash:
+        return parent, False
+
+    blob = await _record_blob(session, stored, store)
+
+    commit = Commit(
+        repository_id=repository.id,
+        author_id=author.id,
+        message=message,
+        content_hash=blob.content_hash,
+    )
+    session.add(commit)
+    await session.flush()
+
+    if parent is not None:
+        session.add(CommitParent(commit_id=commit.id, parent_id=parent.id, position=0))
+
+    branch.head_commit_id = commit.id
+    await session.flush()
+    return commit, True
+
+
+async def create_branch(
+    session: AsyncSession,
+    *,
+    repository: Repository,
+    name: str,
+    author: User,
+    from_branch: str | None = None,
+    from_commit_id: uuid.UUID | None = None,
+) -> Branch:
+    """Branch off an existing commit — the "check out a personal copy" action (§3.5)."""
+    name = _validate_branch_name(name)
+
+    existing = (
+        await session.execute(
+            select(Branch).where(Branch.repository_id == repository.id, Branch.name == name)
+        )
+    ).scalar_one_or_none()
+    if existing is not None:
+        raise DuplicateNameError(f"branch {name!r} already exists")
+
+    if from_commit_id is not None:
+        start = await get_commit(session, from_commit_id)
+        if start.repository_id != repository.id:
+            raise ValidationError("commit belongs to a different repository")
+    else:
+        source = await get_branch(session, repository.id, from_branch or repository.default_branch)
+        start = await get_commit(session, source.head_commit_id)
+
+    branch = Branch(
+        repository_id=repository.id,
+        name=name,
+        head_commit_id=start.id,
+        created_by_id=author.id,
+    )
+    session.add(branch)
+    await session.flush()
+    return branch
+
+
+async def delete_branch(session: AsyncSession, *, repository: Repository, branch: Branch) -> None:
+    if branch.name == repository.default_branch:
+        raise ProtectedBranchError("the default branch cannot be deleted")
+    await session.delete(branch)
+    await session.flush()
+
+
+# --------------------------------------------------------------------- history
+
+
+async def _parents_of(
+    session: AsyncSession, commit_ids: set[uuid.UUID]
+) -> dict[uuid.UUID, list[uuid.UUID]]:
+    """Parent edges for a set of commits, in position order.
+
+    The edge table is queried directly rather than through ``Commit.parent_links``
+    so graph walks never depend on whether a given commit object happens to have
+    its relationships loaded — that is a property of the identity map, not of the
+    data, and relying on it fails for objects created earlier in the same session.
+    """
+    if not commit_ids:
+        return {}
+
+    stmt = (
+        select(CommitParent.commit_id, CommitParent.parent_id)
+        .where(CommitParent.commit_id.in_(commit_ids))
+        .order_by(CommitParent.commit_id, CommitParent.position)
+    )
+    edges: dict[uuid.UUID, list[uuid.UUID]] = {}
+    for child_id, parent_id in (await session.execute(stmt)).all():
+        edges.setdefault(child_id, []).append(parent_id)
+    return edges
+
+
+async def commit_history(
+    session: AsyncSession,
+    *,
+    repository_id: uuid.UUID,
+    head_commit_id: uuid.UUID,
+    limit: int = 100,
+) -> list[Commit]:
+    """Walk history from a head, newest first — the `git log` view.
+
+    Merge commits bring in a second parent, so the walk is a breadth-first
+    traversal of the DAG ordered by commit time, not a simple linked list.
+    """
+    reachable = await _reachable_from(session, head_commit_id, limit=limit)
+    if not reachable:
+        return []
+
+    stmt = (
+        select(Commit)
+        .where(Commit.id.in_(reachable), Commit.repository_id == repository_id)
+        .order_by(Commit.created_at.desc())
+        .limit(limit)
+    )
+    return list((await session.execute(stmt)).scalars().all())
+
+
+async def _reachable_from(
+    session: AsyncSession, head_commit_id: uuid.UUID, *, limit: int
+) -> set[uuid.UUID]:
+    """Breadth-first set of commits reachable from a head, one query per level."""
+    reachable: set[uuid.UUID] = {head_commit_id}
+    frontier: set[uuid.UUID] = {head_commit_id}
+
+    while frontier and len(reachable) < limit:
+        edges = await _parents_of(session, frontier)
+        frontier = {p for parents in edges.values() for p in parents} - reachable
+        reachable |= frontier
+
+    return reachable
+
+
+async def ancestry(
+    session: AsyncSession, commit_id: uuid.UUID, *, limit: int = 10_000
+) -> dict[uuid.UUID, int]:
+    """Every ancestor of ``commit_id`` mapped to its shortest distance from it.
+
+    Distance is what lets :func:`find_merge_base` pick the *closest* common
+    ancestor rather than any shared one.
+    """
+    distances: dict[uuid.UUID, int] = {commit_id: 0}
+    frontier: set[uuid.UUID] = {commit_id}
+    depth = 0
+
+    while frontier and len(distances) < limit:
+        depth += 1
+        edges = await _parents_of(session, frontier)
+        frontier = {p for parents in edges.values() for p in parents} - distances.keys()
+        for parent_id in frontier:
+            distances[parent_id] = depth
+
+    return distances
+
+
+async def find_merge_base(
+    session: AsyncSession, left_id: uuid.UUID, right_id: uuid.UUID
+) -> uuid.UUID | None:
+    """The best common ancestor of two commits — the "base" of a three-way merge.
+
+    Returns None when the two commits share no history, which for this system
+    means the branches came from different repositories.
+    """
+    left = await ancestry(session, left_id)
+    right = await ancestry(session, right_id)
+
+    shared = set(left) & set(right)
+    if not shared:
+        return None
+    return min(shared, key=lambda cid: (left[cid] + right[cid], left[cid]))
+
+
+async def is_ancestor(
+    session: AsyncSession, *, ancestor_id: uuid.UUID, descendant_id: uuid.UUID
+) -> bool:
+    """True when ``descendant_id`` already contains ``ancestor_id``.
+
+    A merge in that situation is either a no-op or a fast-forward, so this is
+    checked before doing any real merge work.
+    """
+    return ancestor_id in await ancestry(session, descendant_id)
+
+
+async def count_commits(session: AsyncSession, repository_id: uuid.UUID) -> int:
+    stmt = select(func.count()).select_from(Commit).where(Commit.repository_id == repository_id)
+    return int((await session.execute(stmt)).scalar_one())
+
+
+def read_commit_content(commit: Commit, store: BlobStore | None = None) -> bytes:
+    store = store or get_blob_store()
+    return store.get_bytes(commit.content_hash)
+
+
+def open_commit_content(commit: Commit, store: BlobStore | None = None) -> BinaryIO:
+    store = store or get_blob_store()
+    return store.open(commit.content_hash)

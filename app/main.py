@@ -12,11 +12,16 @@ from app.api import api_router
 from app.config import settings
 from app.db import engine
 from app.models import Base
+from app.storage import get_blob_store
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     settings.storage_dir.mkdir(parents=True, exist_ok=True)
+    settings.blob_dir.mkdir(parents=True, exist_ok=True)
+    # Clear staging files left behind by a crash mid-upload. Safe because a
+    # promoted blob has already been renamed to its content-addressed name.
+    get_blob_store().sweep_temp_files()
     if settings.is_sqlite:
         # Single-PC pilots run without an Alembic step; Postgres deployments are
         # expected to run `alembic upgrade head` as part of their install script.
