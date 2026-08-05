@@ -107,7 +107,7 @@ def unique_credentials(prefix: str = "user") -> dict[str, str]:
 async def admin(client: AsyncClient) -> dict:
     """Register the first account, which is auto-promoted to an active admin."""
     creds = unique_credentials("admin")
-    response = await client.post("/auth/register", json=creds)
+    response = await client.post("/api/auth/register", json=creds)
     assert response.status_code == 201, response.text
     body = response.json()
     return {

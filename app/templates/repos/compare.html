@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% block title %}Compare — {{ repository.name }}{% endblock %}
+
+{% block content %}
+  <p class="small muted">
+    <a href="/repositories/{{ repository.id }}">{{ repository.name }}</a> / compare
+  </p>
+
+  <div class="page-head">
+    <div>
+      <h1>Compare revisions</h1>
+      <p class="subtitle">
+        What would change if <span class="mono">{{ other }}</span> replaced
+        <span class="mono">{{ base }}</span>.
+      </p>
+    </div>
+  </div>
+
+  <div class="card" style="margin-bottom:1.25rem">
+    <form method="get" action="/repositories/{{ repository.id }}/compare" class="row">
+      <div>
+        <label for="base">Base</label>
+        <select id="base" name="base">
+          {% for item in branches %}
+            <option value="{{ item.name }}" {% if item.name == base %}selected{% endif %}>{{ item.name }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div>
+        <label for="other">Compare with</label>
+        <select id="other" name="other">
+          {% for item in branches %}
+            <option value="{{ item.name }}" {% if item.name == other %}selected{% endif %}>{{ item.name }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div style="align-self:flex-end">
+        <button class="btn btn-primary" type="submit">Compare</button>
+      </div>
+    </form>
+  </div>
+
+  {% if error %}
+    <div class="flash flash-error">{{ error }}</div>
+  {% else %}
+    {# A zero is rendered plain: "-0" in red reads as though something was lost. #}
+    <div class="merge-summary card" style="margin-bottom:1.25rem">
+      <div class="stat">
+        <span class="stat-value" {% if diff.summary.added %}style="color:var(--added)"{% endif %}>
+          {{ "+" ~ diff.summary.added if diff.summary.added else 0 }}
+        </span>
+        <span class="stat-label">Added</span>
+      </div>
+      <div class="stat">
+        <span class="stat-value" {% if diff.summary.removed %}style="color:var(--removed)"{% endif %}>
+          {{ "-" ~ diff.summary.removed if diff.summary.removed else 0 }}
+        </span>
+        <span class="stat-label">Removed</span>
+      </div>
+      <div class="stat">
+        <span class="stat-value" {% if diff.summary.modified %}style="color:var(--warn)"{% endif %}>
+          {{ "~" ~ diff.summary.modified if diff.summary.modified else 0 }}
+        </span>
+        <span class="stat-label">Modified</span>
+      </div>
+      <div class="stat">
+        <span class="stat-value">{{ diff.summary.unchanged }}</span>
+        <span class="stat-label">Unchanged</span>
+      </div>
+    </div>
+
+    {% include "partials/changes.html" %}
+  {% endif %}
+{% endblock %}

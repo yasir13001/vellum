@@ -1,0 +1,100 @@
+{% extends "base.html" %}
+{% block title %}Users — Collaborator{% endblock %}
+
+{% block content %}
+  <div class="page-head">
+    <div>
+      <h1>Users</h1>
+      <p class="subtitle">
+        This server has no email, so approvals and password resets happen here.
+      </p>
+    </div>
+  </div>
+
+  {% if error %}<div class="flash flash-error">{{ error }}</div>{% endif %}
+
+  {% if pending %}
+    <div class="card" style="margin-bottom:1.25rem">
+      <h2>Waiting for approval</h2>
+      <ul class="list">
+        {% for account in pending %}
+          <li>
+            <span class="avatar">{{ account | initials }}</span>
+            <div class="commit-body">
+              <p class="commit-message">{{ account | display_name }}</p>
+              <p class="commit-meta">
+                <span class="mono">{{ account.username }}</span> · {{ account.email }} ·
+                registered {{ account.created_at | relative_time }}
+              </p>
+            </div>
+            <form method="post" action="/admin/users/{{ account.id }}/approve">
+              <button class="btn btn-sm btn-primary" type="submit">Approve</button>
+            </form>
+          </li>
+        {% endfor %}
+      </ul>
+    </div>
+  {% endif %}
+
+  <div class="card">
+    <div class="card-head">
+      <h2>All accounts</h2>
+      <span class="small muted">{{ users | length }} total</span>
+    </div>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>User</th><th>Role</th><th>Status</th><th>Last sign-in</th><th>Actions</th></tr>
+        </thead>
+        <tbody>
+          {% for account in users %}
+            <tr>
+              <td>
+                <strong>{{ account | display_name }}</strong>
+                <div class="small muted"><span class="mono">{{ account.username }}</span> · {{ account.email }}</div>
+              </td>
+              <td>
+                <span class="tag {{ 'tag-admin' if account.is_admin }}">{{ account.role.value }}</span>
+              </td>
+              <td>
+                <span class="tag tag-{{ 'clean' if account.status.value == 'active' else ('pending' if account.status.value == 'pending' else 'conflicted') }}">
+                  {{ account.status.value }}
+                </span>
+              </td>
+              <td class="small muted">
+                {{ account.last_login_at | relative_time if account.last_login_at else "never" }}
+              </td>
+              <td>
+                {% if account.id != user.id %}
+                  <div class="row">
+                    {% if account.status.value != "active" %}
+                      <form method="post" action="/admin/users/{{ account.id }}/approve">
+                        <button class="btn btn-sm" type="submit">Activate</button>
+                      </form>
+                    {% else %}
+                      <form method="post" action="/admin/users/{{ account.id }}/disable">
+                        <button class="btn btn-sm btn-danger" type="submit">Disable</button>
+                      </form>
+                    {% endif %}
+                    {% if not account.is_admin %}
+                      <form method="post" action="/admin/users/{{ account.id }}/promote">
+                        <button class="btn btn-sm" type="submit">Make admin</button>
+                      </form>
+                    {% endif %}
+                    <form method="post" action="/admin/users/{{ account.id }}/password" class="row">
+                      <input type="password" name="new_password" placeholder="New password"
+                             style="width:11rem" required minlength="{{ min_password_length }}" />
+                      <button class="btn btn-sm" type="submit">Reset</button>
+                    </form>
+                  </div>
+                {% else %}
+                  <span class="small muted">that's you</span>
+                {% endif %}
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+{% endblock %}

@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block title %}{{ commit.id | short_id }} — {{ repository.name }}{% endblock %}
+
+{% block content %}
+  <p class="small muted">
+    <a href="/repositories/{{ repository.id }}">{{ repository.name }}</a> / commit
+  </p>
+
+  <div class="page-head">
+    <div>
+      <h1>{{ commit.message or "(no message)" }}</h1>
+      <p class="subtitle">
+        <span class="mono">{{ commit.id | short_id }}</span> ·
+        {{ commit.author | display_name }} ·
+        {{ commit.created_at | absolute_time }} ·
+        {{ commit.blob.size | file_size }}
+        {% if commit.is_merge %}<span class="tag tag-merge">merge commit</span>{% endif %}
+      </p>
+    </div>
+    <a class="btn" href="/api/repositories/{{ repository.id }}/commits/{{ commit.id }}/content">
+      Download this version
+    </a>
+  </div>
+
+  {% if parents %}
+    <div class="card" style="margin-bottom:1.25rem">
+      <h3>{{ "Parents" if parents | length > 1 else "Parent" }}</h3>
+      <ul class="list">
+        {% for parent in parents %}
+          <li>
+            <div class="commit-body">
+              <a class="mono" href="/repositories/{{ repository.id }}/commits/{{ parent.id }}">
+                {{ parent.id | short_id }}
+              </a>
+              — {{ parent.message or "(no message)" }}
+              {% if commit.is_merge %}
+                <span class="tag">{{ "merged into" if loop.first else "merged from" }}</span>
+              {% endif %}
+            </div>
+          </li>
+        {% endfor %}
+      </ul>
+    </div>
+  {% else %}
+    <div class="flash">This is the first commit — there is no earlier version to compare against.</div>
+  {% endif %}
+
+  {% if diff %}
+    <h2>Changes since {{ parents[0].id | short_id }}</h2>
+    {% include "partials/changes.html" %}
+  {% endif %}
+{% endblock %}

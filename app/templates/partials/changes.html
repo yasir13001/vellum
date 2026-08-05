@@ -1,0 +1,66 @@
+{# Renders a DiffResult's change list. Expects `diff` (the serialized dict). #}
+{% if diff.get("error") %}
+  <div class="flash flash-warn">
+    This version could not be compared structurally: {{ diff.error }}
+  </div>
+{% elif not diff.get("changes") %}
+  <div class="empty">
+    <p><strong>No content changes.</strong></p>
+    <p class="small">
+      The document bytes differ, but no paragraph, table cell or style changed —
+      usually just a resave.
+    </p>
+  </div>
+{% else %}
+  {% if diff.truncated %}
+    <div class="flash flash-warn">
+      Showing the first {{ diff.changes | length }} of {{ diff.summary.total_changes }} changes.
+    </div>
+  {% endif %}
+
+  {% for change in diff.changes %}
+    <div class="change change-{{ change.change_type }}">
+      <div class="change-head">
+        <span>
+          <strong>{{ change.label }}</strong>
+          <span class="muted">· {{ change.kind }}</span>
+        </span>
+        <span class="tag">{{ change.change_type }}</span>
+      </div>
+      <div class="change-body">
+        {% if change.change_type == "modified" and change.word_diff %}
+          {# Word-level runs, so the eye lands on what actually changed. #}
+          <p>
+            {%- for op, text in change.word_diff -%}
+              {%- if op == "equal" %}{{ text }} {% elif op == "insert" %}<ins class="word">{{ text }}</ins> {% else %}<del class="word">{{ text }}</del> {% endif -%}
+            {%- endfor -%}
+          </p>
+        {% elif change.change_type == "added" %}
+          <p><ins class="word">{{ change.after }}</ins></p>
+        {% elif change.change_type == "removed" %}
+          <p><del class="word">{{ change.before }}</del></p>
+        {% else %}
+          <div class="side-by-side">
+            <div class="pane pane-base">
+              <div class="pane-head">Before</div>
+              <div class="pane-body">{{ change.before }}</div>
+            </div>
+            <div class="pane pane-ours">
+              <div class="pane-head">After</div>
+              <div class="pane-body">{{ change.after }}</div>
+            </div>
+          </div>
+        {% endif %}
+
+        {% if change.attribute_changes %}
+          <p class="small muted" style="margin-top:0.5rem">
+            {% for name, pair in change.attribute_changes.items() %}
+              {{ name }}: <span class="mono">{{ pair[0] or "none" }}</span> →
+              <span class="mono">{{ pair[1] or "none" }}</span>{% if not loop.last %}; {% endif %}
+            {% endfor %}
+          </p>
+        {% endif %}
+      </div>
+    </div>
+  {% endfor %}
+{% endif %}

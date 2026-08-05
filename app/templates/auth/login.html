@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}Sign in — Collaborator{% endblock %}
+{% block main_class %}page-narrow{% endblock %}
+
+{% block content %}
+  <div class="card">
+    <h1>Collaborator</h1>
+    <p class="subtitle">Sign in to your team's document server.</p>
+
+    {% if error %}<div class="flash flash-error">{{ error }}</div>{% endif %}
+
+    <form method="post" action="/login">
+      <input type="hidden" name="next" value="{{ next_url }}" />
+      <div class="field">
+        <label for="identifier">Username or email</label>
+        <input id="identifier" name="identifier" type="text" autocomplete="username"
+               value="{{ identifier or '' }}" required autofocus />
+      </div>
+      <div class="field">
+        <label for="password">Password</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" required />
+      </div>
+      <button class="btn btn-primary btn-block" type="submit">Sign in</button>
+    </form>
+
+    <p class="small muted" style="margin-top:1rem">
+      No account yet? <a href="/register">Register</a>.
+      {% if first_run %}
+        <br />This server has no accounts — the first one created becomes the administrator.
+      {% endif %}
+    </p>
+  </div>
+{% endblock %}

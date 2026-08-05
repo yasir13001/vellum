@@ -4,15 +4,28 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
+from urllib.parse import quote
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import RedirectResponse
+from fastapi.staticfiles import StaticFiles
 
 from app.api import api_router
-from app.config import settings
+from app.config import BASE_DIR, settings
 from app.db import engine
 from app.models import Base
 from app.storage import get_blob_store
+from app.web import web_router
+from app.web.deps import (
+    RedirectToLogin,
+    RedirectToPage,
+    RedirectToRefresh,
+    login_redirect,
+)
+
+STATIC_DIR = Path(BASE_DIR) / "app" / "static"
 
 
 @asynccontextmanager
@@ -37,6 +50,10 @@ def create_app() -> FastAPI:
         version="0.1.0",
         description="LAN-based collaborative document editor with git-like version control",
         lifespan=lifespan,
+        # The UI owns the root paths, so the API's own pages move under /api too.
+        docs_url="/api/docs",
+        redoc_url="/api/redoc",
+        openapi_url="/api/openapi.json",
     )
 
     # LAN clients reach the server by hostname, .local name, or raw IP, so the
@@ -49,6 +66,29 @@ def create_app() -> FastAPI:
     )
 
     app.include_router(api_router)
+    app.include_router(web_router)
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+    @app.exception_handler(RedirectToLogin)
+    async def _to_login(_: Request, exc: RedirectToLogin) -> RedirectResponse:
+        """A signed-out browser gets the login form, not a JSON 401."""
+        return login_redirect(exc.next_url, exc.message)
+
+    @app.exception_handler(RedirectToRefresh)
+    async def _to_refresh(_: Request, exc: RedirectToRefresh) -> RedirectResponse:
+        """Rotate an expired access token, then continue to the original page."""
+        return RedirectResponse(
+            f"/session/refresh?next={quote(exc.next_url, safe='')}", status_code=303
+        )
+
+    @app.exception_handler(RedirectToPage)
+    async def _to_page(_: Request, exc: RedirectToPage) -> RedirectResponse:
+        """Signed in but not permitted: say so, rather than bouncing to login."""
+        separator = "&" if "?" in exc.path else "?"
+        return RedirectResponse(
+            f"{exc.path}{separator}message={quote(exc.message, safe='')}&kind=error",
+            status_code=303,
+        )
 
     @app.get("/health", tags=["meta"])
     async def health() -> dict[str, str]:

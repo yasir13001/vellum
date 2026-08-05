@@ -44,7 +44,7 @@ async def test_diff_is_visible_in_history(client: AsyncClient, admin: dict) -> N
     await commit(client, admin["headers"], repo_id, make_docx(["One.", "Two."]))
 
     history = (
-        await client.get(f"/repositories/{repo_id}/commits", headers=admin["headers"])
+        await client.get(f"/api/repositories/{repo_id}/commits", headers=admin["headers"])
     ).json()
 
     assert history[0]["diff_summary"]["summary"]["line"] == "+1"
@@ -54,7 +54,7 @@ async def test_diff_endpoint_compares_two_branches(client: AsyncClient, admin: d
     repo = await create_repo(client, admin["headers"], data=make_docx(["Shared intro."]))
     repo_id = repo["repository"]["id"]
     await client.post(
-        f"/repositories/{repo_id}/branches", headers=admin["headers"], json={"name": "alice"}
+        f"/api/repositories/{repo_id}/branches", headers=admin["headers"], json={"name": "alice"}
     )
     await commit(
         client,
@@ -65,7 +65,7 @@ async def test_diff_endpoint_compares_two_branches(client: AsyncClient, admin: d
     )
 
     response = await client.get(
-        f"/repositories/{repo_id}/diff?base=main&other=alice", headers=admin["headers"]
+        f"/api/repositories/{repo_id}/diff?base=main&other=alice", headers=admin["headers"]
     )
 
     assert response.status_code == 200
@@ -81,7 +81,7 @@ async def test_diff_endpoint_accepts_commit_ids(client: AsyncClient, admin: dict
     _, second = await commit(client, admin["headers"], repo_id, make_docx(["Version two."]))
 
     response = await client.get(
-        f"/repositories/{repo_id}/diff?base={root}&other={second['commit']['id']}",
+        f"/api/repositories/{repo_id}/diff?base={root}&other={second['commit']['id']}",
         headers=admin["headers"],
     )
 
@@ -99,10 +99,10 @@ async def test_diff_direction_matters(client: AsyncClient, admin: dict) -> None:
     latest = second["commit"]["id"]
 
     forward = await client.get(
-        f"/repositories/{repo_id}/diff?base={root}&other={latest}", headers=admin["headers"]
+        f"/api/repositories/{repo_id}/diff?base={root}&other={latest}", headers=admin["headers"]
     )
     backward = await client.get(
-        f"/repositories/{repo_id}/diff?base={latest}&other={root}", headers=admin["headers"]
+        f"/api/repositories/{repo_id}/diff?base={latest}&other={root}", headers=admin["headers"]
     )
 
     assert forward.json()["summary"]["added"] == 1
@@ -113,7 +113,7 @@ async def test_diff_endpoint_rejects_unknown_revisions(client: AsyncClient, admi
     repo = await create_repo(client, admin["headers"])
 
     response = await client.get(
-        f"/repositories/{repo['repository']['id']}/diff?base=main&other=nope",
+        f"/api/repositories/{repo['repository']['id']}/diff?base=main&other=nope",
         headers=admin["headers"],
     )
 
@@ -136,7 +136,7 @@ async def test_formats_without_a_diff_engine_still_commit(
     assert body["commit"]["diff_summary"] is None
 
     unsupported = await client.get(
-        f"/repositories/{repo_id}/diff?base=main&other=main", headers=admin["headers"]
+        f"/api/repositories/{repo_id}/diff?base=main&other=main", headers=admin["headers"]
     )
     assert unsupported.status_code == 422
     assert "not implemented" in unsupported.json()["detail"]

@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{% block title %}Collaborator{% endblock %}</title>
+    <!-- Vendored, not CDN: this server is expected to run with no internet access. -->
+    <link rel="stylesheet" href="/static/css/app.css" />
+    <script src="/static/vendor/htmx.min.js" defer></script>
+    <script src="/static/vendor/alpine.min.js" defer></script>
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><text y='26' font-size='26'>📄</text></svg>" />
+  </head>
+  <body>
+    {% if user %}
+      <header class="topbar">
+        <a class="brand" href="/repositories">
+          <span class="brand-mark">C</span>
+          <span>Collaborator</span>
+        </a>
+        <nav>
+          <a href="/repositories" class="{{ 'active' if nav == 'repositories' }}">Documents</a>
+          {% if user.is_admin %}
+            <a href="/admin/users" class="{{ 'active' if nav == 'admin' }}">Users</a>
+          {% endif %}
+        </nav>
+        <div class="topbar-user">
+          <span class="avatar" title="{{ user.username }}">{{ user | initials }}</span>
+          <span class="topbar-name">
+            {{ user | display_name }}
+            {% if user.is_admin %}<span class="tag tag-admin">admin</span>{% endif %}
+          </span>
+          <form method="post" action="/logout">
+            <button class="btn btn-quiet" type="submit">Sign out</button>
+          </form>
+        </div>
+      </header>
+    {% endif %}
+
+    <main class="{% block main_class %}page{% endblock %}">
+      {% if flash %}
+        <div class="flash flash-{{ flash_kind }}" role="status">{{ flash }}</div>
+      {% endif %}
+      {% block content %}{% endblock %}
+    </main>
+
+    <footer class="footer">
+      Collaborator — LAN document versioning.
+      <a href="/api/docs">API</a>
+    </footer>
+  </body>
+</html>

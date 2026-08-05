@@ -1,0 +1,14 @@
+{# Compact `git diff --stat` style summary for one commit. #}
+{% if diff and not diff.get("error") %}
+  {% set s = diff.get("summary", {}) %}
+  <span class="diffstat">
+    {% if s.added %}<span class="plus">+{{ s.added }}</span>{% endif %}
+    {% if s.removed %}<span class="minus">-{{ s.removed }}</span>{% endif %}
+    {% if s.modified %}<span class="tilde">~{{ s.modified }}</span>{% endif %}
+    {% if not s.added and not s.removed and not s.modified %}
+      <span class="muted">no content change</span>
+    {% endif %}
+  </span>
+{% elif diff and diff.get("error") %}
+  <span class="diffstat muted" title="{{ diff.error }}">diff unavailable</span>
+{% endif %}

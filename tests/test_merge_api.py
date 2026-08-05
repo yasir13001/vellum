@@ -26,7 +26,7 @@ async def setup_branches(
     repo_id = repo["repository"]["id"]
 
     created = await client.post(
-        f"/repositories/{repo_id}/branches", headers=headers, json={"name": branch}
+        f"/api/repositories/{repo_id}/branches", headers=headers, json={"name": branch}
     )
     assert created.status_code == 201
 
@@ -42,7 +42,7 @@ async def setup_branches(
 
 async def start(client: AsyncClient, headers: dict, repo_id: str, source: str, target: str):
     return await client.post(
-        f"/repositories/{repo_id}/merges",
+        f"/api/repositories/{repo_id}/merges",
         headers=headers,
         json={"source": source, "target": target},
     )
@@ -50,7 +50,7 @@ async def start(client: AsyncClient, headers: dict, repo_id: str, source: str, t
 
 async def download(client: AsyncClient, headers: dict, repo_id: str, branch: str) -> bytes:
     response = await client.get(
-        f"/repositories/{repo_id}/content?branch={branch}", headers=headers
+        f"/api/repositories/{repo_id}/content?branch={branch}", headers=headers
     )
     assert response.status_code == 200
     return response.content
@@ -83,7 +83,7 @@ async def test_merging_a_branch_into_an_untouched_main_fast_forwards(
     assert analysis.json()["conflicts"] == []
 
     completed = await client.post(
-        f"/repositories/{repo_id}/merges/{analysis.json()['id']}/complete",
+        f"/api/repositories/{repo_id}/merges/{analysis.json()['id']}/complete",
         headers=admin["headers"],
         json={},
     )
@@ -136,7 +136,7 @@ async def test_non_overlapping_edits_merge_automatically(
     assert analysis.json()["conflicts"] == []
 
     completed = await client.post(
-        f"/repositories/{repo_id}/merges/{analysis.json()['id']}/complete",
+        f"/api/repositories/{repo_id}/merges/{analysis.json()['id']}/complete",
         headers=admin["headers"],
         json={},
     )
@@ -164,7 +164,7 @@ async def test_merge_commit_records_both_parents_target_first(
     merge = analysis.json()
 
     completed = await client.post(
-        f"/repositories/{repo_id}/merges/{merge['id']}/complete",
+        f"/api/repositories/{repo_id}/merges/{merge['id']}/complete",
         headers=admin["headers"],
         json={},
     )
@@ -172,7 +172,7 @@ async def test_merge_commit_records_both_parents_target_first(
 
     detail = (
         await client.get(
-            f"/repositories/{repo_id}/commits/{commit_id}", headers=admin["headers"]
+            f"/api/repositories/{repo_id}/commits/{commit_id}", headers=admin["headers"]
         )
     ).json()
 
@@ -192,13 +192,13 @@ async def test_merge_appears_in_history_with_both_sides(
     )
     analysis = await start(client, admin["headers"], repo_id, "alice", "main")
     await client.post(
-        f"/repositories/{repo_id}/merges/{analysis.json()['id']}/complete",
+        f"/api/repositories/{repo_id}/merges/{analysis.json()['id']}/complete",
         headers=admin["headers"],
         json={},
     )
 
     history = (
-        await client.get(f"/repositories/{repo_id}/commits", headers=admin["headers"])
+        await client.get(f"/api/repositories/{repo_id}/commits", headers=admin["headers"])
     ).json()
 
     messages = [c["message"] for c in history]
@@ -247,7 +247,7 @@ async def test_completing_a_conflicted_merge_is_refused(
     analysis = await start(client, admin["headers"], repo_id, "alice", "main")
 
     completed = await client.post(
-        f"/repositories/{repo_id}/merges/{analysis.json()['id']}/complete",
+        f"/api/repositories/{repo_id}/merges/{analysis.json()['id']}/complete",
         headers=admin["headers"],
         json={},
     )
@@ -273,7 +273,7 @@ async def test_resolving_a_conflict_then_completing(client: AsyncClient, admin: 
     conflict_id = analysis.json()["conflicts"][0]["id"]
 
     resolved = await client.post(
-        f"/repositories/{repo_id}/merges/{merge_id}/resolve",
+        f"/api/repositories/{repo_id}/merges/{merge_id}/resolve",
         headers=admin["headers"],
         json={"resolutions": {conflict_id: {"choice": "theirs"}}},
     )
@@ -281,7 +281,7 @@ async def test_resolving_a_conflict_then_completing(client: AsyncClient, admin: 
     assert resolved.json()["status"] == "clean"
 
     completed = await client.post(
-        f"/repositories/{repo_id}/merges/{merge_id}/complete",
+        f"/api/repositories/{repo_id}/merges/{merge_id}/complete",
         headers=admin["headers"],
         json={"message": "resolve the revenue figure"},
     )
@@ -308,7 +308,7 @@ async def test_manual_resolution_text_reaches_the_merged_document(
     conflict_id = analysis.json()["conflicts"][0]["id"]
 
     await client.post(
-        f"/repositories/{repo_id}/merges/{merge_id}/resolve",
+        f"/api/repositories/{repo_id}/merges/{merge_id}/resolve",
         headers=admin["headers"],
         json={
             "resolutions": {
@@ -317,7 +317,7 @@ async def test_manual_resolution_text_reaches_the_merged_document(
         },
     )
     await client.post(
-        f"/repositories/{repo_id}/merges/{merge_id}/complete", headers=admin["headers"], json={}
+        f"/api/repositories/{repo_id}/merges/{merge_id}/complete", headers=admin["headers"], json={}
     )
 
     assert paragraphs(await download(client, admin["headers"], repo_id, "main")) == [
@@ -341,14 +341,14 @@ async def test_partial_resolution_leaves_the_merge_conflicted(
     assert len(conflicts) == 2
 
     partial = await client.post(
-        f"/repositories/{repo_id}/merges/{merge_id}/resolve",
+        f"/api/repositories/{repo_id}/merges/{merge_id}/resolve",
         headers=admin["headers"],
         json={"resolutions": {conflicts[0]["id"]: {"choice": "ours"}}},
     )
 
     assert partial.json()["status"] == "conflicted"
     still_blocked = await client.post(
-        f"/repositories/{repo_id}/merges/{merge_id}/complete",
+        f"/api/repositories/{repo_id}/merges/{merge_id}/complete",
         headers=admin["headers"],
         json={},
     )
@@ -366,7 +366,7 @@ async def test_unknown_conflict_id_is_rejected(client: AsyncClient, admin: dict)
     analysis = await start(client, admin["headers"], repo_id, "alice", "main")
 
     response = await client.post(
-        f"/repositories/{repo_id}/merges/{analysis.json()['id']}/resolve",
+        f"/api/repositories/{repo_id}/merges/{analysis.json()['id']}/resolve",
         headers=admin["headers"],
         json={"resolutions": {"nonexistent": {"choice": "ours"}}},
     )
@@ -387,7 +387,7 @@ async def test_manual_resolution_without_text_is_rejected(
     analysis = await start(client, admin["headers"], repo_id, "alice", "main")
 
     response = await client.post(
-        f"/repositories/{repo_id}/merges/{analysis.json()['id']}/resolve",
+        f"/api/repositories/{repo_id}/merges/{analysis.json()['id']}/resolve",
         headers=admin["headers"],
         json={"resolutions": {analysis.json()["conflicts"][0]["id"]: {"choice": "manual"}}},
     )
@@ -421,7 +421,7 @@ async def test_a_merge_analysed_before_a_new_commit_refuses_to_complete(
     )
 
     completed = await client.post(
-        f"/repositories/{repo_id}/merges/{analysis.json()['id']}/complete",
+        f"/api/repositories/{repo_id}/merges/{analysis.json()['id']}/complete",
         headers=admin["headers"],
         json={},
     )
@@ -445,12 +445,12 @@ async def test_abandoning_a_merge_blocks_completion(client: AsyncClient, admin: 
     merge_id = analysis.json()["id"]
 
     abandoned = await client.post(
-        f"/repositories/{repo_id}/merges/{merge_id}/abandon", headers=admin["headers"]
+        f"/api/repositories/{repo_id}/merges/{merge_id}/abandon", headers=admin["headers"]
     )
     assert abandoned.json()["status"] == "abandoned"
 
     completed = await client.post(
-        f"/repositories/{repo_id}/merges/{merge_id}/complete", headers=admin["headers"], json={}
+        f"/api/repositories/{repo_id}/merges/{merge_id}/complete", headers=admin["headers"], json={}
     )
     assert completed.status_code == 422
 
@@ -468,11 +468,11 @@ async def test_a_completed_merge_cannot_be_completed_twice(
     analysis = await start(client, admin["headers"], repo_id, "alice", "main")
     merge_id = analysis.json()["id"]
     await client.post(
-        f"/repositories/{repo_id}/merges/{merge_id}/complete", headers=admin["headers"], json={}
+        f"/api/repositories/{repo_id}/merges/{merge_id}/complete", headers=admin["headers"], json={}
     )
 
     again = await client.post(
-        f"/repositories/{repo_id}/merges/{merge_id}/complete", headers=admin["headers"], json={}
+        f"/api/repositories/{repo_id}/merges/{merge_id}/complete", headers=admin["headers"], json={}
     )
 
     assert again.status_code == 422
@@ -488,7 +488,7 @@ async def test_merges_are_listed_for_a_repository(client: AsyncClient, admin: di
     )
     await start(client, admin["headers"], repo_id, "alice", "main")
 
-    listed = await client.get(f"/repositories/{repo_id}/merges", headers=admin["headers"])
+    listed = await client.get(f"/api/repositories/{repo_id}/merges", headers=admin["headers"])
 
     assert listed.status_code == 200
     assert len(listed.json()) == 1
@@ -498,7 +498,7 @@ async def test_merges_are_listed_for_a_repository(client: AsyncClient, admin: di
 async def test_merges_require_authentication(client: AsyncClient, admin: dict) -> None:
     repo_id = await setup_branches(client, admin["headers"], base=["A."])
 
-    assert (await client.get(f"/repositories/{repo_id}/merges")).status_code == 401
+    assert (await client.get(f"/api/repositories/{repo_id}/merges")).status_code == 401
 
 
 async def test_formats_without_a_merge_engine_are_refused_clearly(
@@ -509,7 +509,7 @@ async def test_formats_without_a_merge_engine_are_refused_clearly(
     )
     repo_id = repo["repository"]["id"]
     await client.post(
-        f"/repositories/{repo_id}/branches", headers=admin["headers"], json={"name": "alice"}
+        f"/api/repositories/{repo_id}/branches", headers=admin["headers"], json={"name": "alice"}
     )
     await commit(client, admin["headers"], repo_id, make_pdf(2), branch="alice")
     await commit(client, admin["headers"], repo_id, make_pdf(3))

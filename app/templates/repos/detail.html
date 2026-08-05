@@ -1,0 +1,172 @@
+{% extends "base.html" %}
+{% block title %}{{ repository.name }} — Collaborator{% endblock %}
+
+{% block content %}
+  <div class="page-head">
+    <div>
+      <h1>{{ repository.name }} <span class="tag">.{{ repository.file_type.value }}</span></h1>
+      <p class="subtitle">
+        {% if repository.description %}{{ repository.description }} · {% endif %}
+        Owned by {{ repository.owner | display_name }}
+      </p>
+    </div>
+    <div class="row">
+      <a class="btn" href="/api/repositories/{{ repository.id }}/content?branch={{ branch.name }}">
+        Download
+      </a>
+    </div>
+  </div>
+
+  {% if error %}<div class="flash flash-error">{{ error }}</div>{% endif %}
+
+  <div class="card" style="margin-bottom:1.25rem">
+    <div class="card-head">
+      <h2>Branches</h2>
+      <form method="get" action="/repositories/{{ repository.id }}" class="row">
+        <label for="branch" class="muted small" style="margin:0">Viewing</label>
+        <select id="branch" name="branch" onchange="this.form.submit()">
+          {% for item in branches %}
+            <option value="{{ item.name }}" {% if item.name == branch.name %}selected{% endif %}>
+              {{ item.name }}{% if item.name == repository.default_branch %} (default){% endif %}
+            </option>
+          {% endfor %}
+        </select>
+        <noscript><button class="btn btn-sm" type="submit">Go</button></noscript>
+      </form>
+    </div>
+
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Branch</th><th>Head</th><th>Created</th><th></th></tr>
+        </thead>
+        <tbody>
+          {% for item in branches %}
+            <tr>
+              <td>
+                <a href="/repositories/{{ repository.id }}?branch={{ item.name }}">{{ item.name }}</a>
+                {% if item.name == repository.default_branch %}<span class="tag tag-default">default</span>{% endif %}
+                {% if item.merged_at %}<span class="tag tag-merged">merged</span>{% endif %}
+              </td>
+              <td class="mono muted">{{ item.head_commit_id | short_id }}</td>
+              <td class="small muted">
+                {{ item.created_at | relative_time }} by {{ item.created_by | display_name }}
+              </td>
+              {# The buttons need a flex wrapper of their own — making the <td>
+                 itself a flex container breaks the row's bottom border. #}
+              <td>
+                <div class="row" style="justify-content:flex-end">
+                {% if item.name != repository.default_branch %}
+                  <a class="btn btn-sm" href="/repositories/{{ repository.id }}/compare?base={{ repository.default_branch }}&other={{ item.name }}">Compare</a>
+                  <form method="post" action="/repositories/{{ repository.id }}/merges">
+                    <input type="hidden" name="source" value="{{ item.name }}" />
+                    <input type="hidden" name="target" value="{{ repository.default_branch }}" />
+                    <button class="btn btn-sm btn-primary" type="submit">
+                      Merge into {{ repository.default_branch }}
+                    </button>
+                  </form>
+                  <form method="post" action="/repositories/{{ repository.id }}/branches/{{ item.name }}/delete"
+                        onsubmit="return confirm('Delete branch {{ item.name }}? Its commits stay in history.')">
+                    <button class="btn btn-sm btn-danger" type="submit">Delete</button>
+                  </form>
+                {% endif %}
+                </div>
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="grid-2" style="margin-bottom:1.25rem">
+    <div class="card">
+      <h3>Save a new version to <span class="mono">{{ branch.name }}</span></h3>
+      <form method="post" action="/repositories/{{ repository.id }}/commits" enctype="multipart/form-data">
+        <input type="hidden" name="branch" value="{{ branch.name }}" />
+        {# Pins the version this edit started from, so a concurrent save is
+           rejected rather than silently overwritten. #}
+        <input type="hidden" name="expected_head_id" value="{{ branch.head_commit_id }}" />
+        <div class="field">
+          <label for="upload">Edited file</label>
+          <input id="upload" name="file" type="file" required accept=".{{ repository.file_type.value }}" />
+        </div>
+        <div class="field">
+          <label for="message">What changed?</label>
+          <input id="message" name="message" type="text" placeholder="Revised the revenue figures" />
+        </div>
+        <button class="btn btn-primary" type="submit">Commit</button>
+      </form>
+    </div>
+
+    <div class="card">
+      <h3>Work on a copy</h3>
+      <p class="small muted">
+        Branch off to edit independently, then merge back. Your changes will not
+        touch <span class="mono">{{ repository.default_branch }}</span> until you merge.
+      </p>
+      <form method="post" action="/repositories/{{ repository.id }}/branches">
+        <input type="hidden" name="from_branch" value="{{ branch.name }}" />
+        <div class="field">
+          <label for="branch_name">New branch name</label>
+          <input id="branch_name" name="name" type="text" placeholder="alice-review" required />
+        </div>
+        <button class="btn" type="submit">Create branch from {{ branch.name }}</button>
+      </form>
+    </div>
+  </div>
+
+  {% if merges %}
+    <div class="card" style="margin-bottom:1.25rem">
+      <h2>Merges</h2>
+      <ul class="list">
+        {% for merge in merges %}
+          <li>
+            <div class="commit-body">
+              <p class="commit-message">
+                <a href="/repositories/{{ repository.id }}/merges/{{ merge.id }}">
+                  {{ merge.source_branch }} → {{ merge.target_branch }}
+                </a>
+                <span class="tag tag-{{ merge.status.value }}">{{ merge.status.value }}</span>
+              </p>
+              <p class="commit-meta">{{ merge.summary }} · {{ merge.created_at | relative_time }}</p>
+            </div>
+          </li>
+        {% endfor %}
+      </ul>
+    </div>
+  {% endif %}
+
+  <div class="card">
+    <div class="card-head">
+      <h2>History of <span class="mono">{{ branch.name }}</span></h2>
+      <span class="small muted">{{ commits | length }} commit{{ '' if commits | length == 1 else 's' }}</span>
+    </div>
+
+    <ul class="list">
+      {% for commit in commits %}
+        <li class="commit">
+          <span class="avatar" title="{{ commit.author | display_name }}">{{ commit.author | initials }}</span>
+          <div class="commit-body">
+            <p class="commit-message">
+              <a href="/repositories/{{ repository.id }}/commits/{{ commit.id }}">
+                {{ commit.message or "(no message)" }}
+              </a>
+              {% if commit.is_merge %}<span class="tag tag-merge">merge</span>{% endif %}
+            </p>
+            <p class="commit-meta">
+              <span class="mono">{{ commit.id | short_id }}</span> ·
+              {{ commit.author | display_name }} ·
+              <span title="{{ commit.created_at | absolute_time }}">{{ commit.created_at | relative_time }}</span> ·
+              {{ commit.blob.size | file_size }}
+            </p>
+          </div>
+          <div class="row">
+            {% with diff = commit.diff_json %}{% include "partials/diffstat.html" %}{% endwith %}
+            <a class="btn btn-sm" href="/api/repositories/{{ repository.id }}/commits/{{ commit.id }}/content">Download</a>
+          </div>
+        </li>
+      {% endfor %}
+    </ul>
+  </div>
+{% endblock %}

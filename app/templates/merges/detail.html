@@ -1,0 +1,212 @@
+{% extends "base.html" %}
+{% block title %}Merge {{ merge.source_branch }} → {{ merge.target_branch }}{% endblock %}
+{% block main_class %}page-wide{% endblock %}
+
+{% block content %}
+  <p class="small muted">
+    <a href="/repositories/{{ repository.id }}">{{ repository.name }}</a> / merge
+  </p>
+
+  <div class="page-head">
+    <div>
+      <h1>
+        <span class="mono">{{ merge.source_branch }}</span> →
+        <span class="mono">{{ merge.target_branch }}</span>
+        <span class="tag tag-{{ merge.status.value }}">{{ merge.status.value }}</span>
+      </h1>
+      <p class="subtitle">{{ merge.summary }}</p>
+    </div>
+    {% if merge.is_open %}
+      <form method="post" action="/repositories/{{ repository.id }}/merges/{{ merge.id }}/abandon"
+            onsubmit="return confirm('Abandon this merge? Nothing has been written to {{ merge.target_branch }}.')">
+        <button class="btn btn-danger" type="submit">Abandon</button>
+      </form>
+    {% endif %}
+  </div>
+
+  {% if error %}<div class="flash flash-error">{{ error }}</div>{% endif %}
+
+  {% if merge.status.value == "merged" %}
+    <div class="flash flash-success">
+      Merged into <span class="mono">{{ merge.target_branch }}</span>
+      {% if merge.merge_commit_id %}
+        as commit
+        <a class="mono" href="/repositories/{{ repository.id }}/commits/{{ merge.merge_commit_id }}">
+          {{ merge.merge_commit_id | short_id }}</a>.
+      {% else %}
+        by fast-forward — no merge commit was needed.
+      {% endif %}
+    </div>
+  {% elif merge.status.value == "abandoned" %}
+    <div class="flash">This merge was abandoned. Nothing was written to
+      <span class="mono">{{ merge.target_branch }}</span>.</div>
+  {% endif %}
+
+  {% if fast_forward and merge.is_open %}
+    <div class="card">
+      <h2>Fast-forward</h2>
+      <p>
+        <span class="mono">{{ merge.target_branch }}</span> has not changed since
+        <span class="mono">{{ merge.source_branch }}</span> branched off it, so there is nothing
+        to reconcile — the branch pointer simply moves forward. No merge commit is created.
+      </p>
+      <form method="post" action="/repositories/{{ repository.id }}/merges/{{ merge.id }}/complete">
+        <button class="btn btn-primary" type="submit">Fast-forward {{ merge.target_branch }}</button>
+      </form>
+    </div>
+
+  {% elif conflicts %}
+    <div class="merge-summary card" style="margin-bottom:1.25rem">
+      <div class="stat">
+        <span class="stat-value" style="color:{{ 'var(--added)' if unresolved == 0 else 'var(--removed)' }}">
+          {{ unresolved }}
+        </span>
+        <span class="stat-label">Unresolved</span>
+      </div>
+      <div class="stat">
+        <span class="stat-value">{{ conflicts | length }}</span>
+        <span class="stat-label">Total conflicts</span>
+      </div>
+      <div class="stat" style="flex:1; min-width:16rem">
+        <span class="stat-label">Why these need a decision</span>
+        <span class="small">
+          Both branches changed the same content. Choosing automatically would
+          throw one person's work away without telling anyone.
+        </span>
+      </div>
+    </div>
+
+    <form method="post" action="/repositories/{{ repository.id }}/merges/{{ merge.id }}/resolve">
+      {% for conflict in conflicts %}
+        <div class="conflict {{ 'resolved' if conflict.resolution is not none }}"
+             x-data="{ choice: '{{ conflict.resolved_with or ('manual' if conflict.resolution is not none else '') }}' }">
+          <div class="conflict-head">
+            <div>
+              <strong>{{ conflict.label }}</strong>
+              <div class="small muted">
+                {% if conflict.kind == "modified_deleted" %}
+                  Keeping the edit brings back deleted content; taking the deletion discards the edit.
+                {% else %}
+                  Pick a side, or write wording that carries both changes.
+                {% endif %}
+              </div>
+            </div>
+            {% if conflict.resolution is not none %}
+              <span class="tag tag-clean">resolved</span>
+            {% else %}
+              <span class="tag tag-conflicted">needs a decision</span>
+            {% endif %}
+          </div>
+
+          <div class="conflict-body">
+            {% if conflict.base %}
+              <div class="pane pane-base" style="margin-bottom:0.75rem">
+                <div class="pane-head">
+                  <span>Common ancestor</span>
+                  <span class="muted">what both started from</span>
+                </div>
+                {# Tight braces: .pane-body is pre-wrap, so template indentation
+                   would otherwise be rendered as part of the text. #}
+                <div class="pane-body">{{- conflict.base -}}</div>
+              </div>
+            {% endif %}
+
+            <div class="side-by-side">
+              <div class="pane pane-ours">
+                <div class="pane-head">
+                  <span>{{ merge.target_branch }} (ours)</span>
+                </div>
+                <div class="pane-body {{ 'pane-empty' if conflict.ours is none }}">
+                  {{- conflict.ours if conflict.ours is not none else "deleted on this branch" -}}
+                </div>
+              </div>
+              <div class="pane pane-theirs">
+                <div class="pane-head">
+                  <span>{{ merge.source_branch }} (theirs)</span>
+                </div>
+                <div class="pane-body {{ 'pane-empty' if conflict.theirs is none }}">
+                  {{- conflict.theirs if conflict.theirs is not none else "deleted on this branch" -}}
+                </div>
+              </div>
+            </div>
+
+            <div class="choice-row">
+              <label class="choice">
+                <input type="radio" name="choice__{{ conflict.id }}" value="ours" x-model="choice"
+                       {% if conflict.resolved_with == "ours" %}checked{% endif %} />
+                <span>Keep {{ merge.target_branch }}</span>
+              </label>
+              <label class="choice">
+                <input type="radio" name="choice__{{ conflict.id }}" value="theirs" x-model="choice"
+                       {% if conflict.resolved_with == "theirs" %}checked{% endif %} />
+                <span>Take {{ merge.source_branch }}</span>
+              </label>
+              {% if conflict.base %}
+                <label class="choice">
+                  <input type="radio" name="choice__{{ conflict.id }}" value="base" x-model="choice"
+                         {% if conflict.resolved_with == "base" %}checked{% endif %} />
+                  <span>Revert to original</span>
+                </label>
+              {% endif %}
+              <label class="choice">
+                <input type="radio" name="choice__{{ conflict.id }}" value="manual" x-model="choice"
+                       {% if conflict.resolution is not none and not conflict.resolved_with %}checked{% endif %} />
+                <span>Write it myself</span>
+              </label>
+            </div>
+
+            <div x-show="choice === 'manual'" x-cloak style="margin-top:0.75rem">
+              <label for="text__{{ conflict.id }}">Combined text</label>
+              <textarea id="text__{{ conflict.id }}" name="text__{{ conflict.id }}"
+                        placeholder="Write the wording that keeps both changes">{{ conflict.resolution or "" }}</textarea>
+              <p class="field-hint">
+                Neither side has to lose — you can write a sentence that carries both edits.
+              </p>
+            </div>
+          </div>
+        </div>
+      {% endfor %}
+
+      {% if merge.is_open %}
+        <div class="row">
+          <button class="btn btn-primary" type="submit">Save decisions</button>
+          <span class="small muted">You can resolve some now and come back to the rest.</span>
+        </div>
+      {% endif %}
+    </form>
+
+    {% if merge.is_open and unresolved == 0 %}
+      <div class="card" style="margin-top:1.25rem">
+        <h2>Ready to merge</h2>
+        <p class="small muted">
+          Every conflict has a decision. Completing writes a merge commit to
+          <span class="mono">{{ merge.target_branch }}</span> with both branches as parents.
+        </p>
+        <form method="post" action="/repositories/{{ repository.id }}/merges/{{ merge.id }}/complete">
+          <div class="field">
+            <label for="message">Merge message</label>
+            <input id="message" name="message" type="text"
+                   value="Merge branch '{{ merge.source_branch }}' into '{{ merge.target_branch }}'" />
+          </div>
+          <button class="btn btn-primary" type="submit">Complete merge</button>
+        </form>
+      </div>
+    {% endif %}
+
+  {% elif merge.is_open %}
+    <div class="card">
+      <h2>Clean merge</h2>
+      <p>
+        No overlapping edits. Both branches' changes combine automatically.
+      </p>
+      <form method="post" action="/repositories/{{ repository.id }}/merges/{{ merge.id }}/complete">
+        <div class="field">
+          <label for="message">Merge message</label>
+          <input id="message" name="message" type="text"
+                 value="Merge branch '{{ merge.source_branch }}' into '{{ merge.target_branch }}'" />
+        </div>
+        <button class="btn btn-primary" type="submit">Complete merge</button>
+      </form>
+    </div>
+  {% endif %}
+{% endblock %}

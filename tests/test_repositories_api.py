@@ -19,7 +19,7 @@ async def create_repo(
     data: bytes | None = None,
 ) -> dict:
     response = await client.post(
-        "/repositories",
+        "/api/repositories",
         headers=headers,
         files={"file": (filename, data if data is not None else make_docx(["First draft."]))},
         data={"name": name, "message": "Initial commit"},
@@ -45,7 +45,7 @@ async def commit(
         form["expected_head_id"] = expected_head_id
 
     response = await client.post(
-        f"/repositories/{repo_id}/commits",
+        f"/api/repositories/{repo_id}/commits",
         headers=headers,
         files={"file": ("doc.docx", data)},
         data=form,
@@ -74,7 +74,7 @@ async def test_creating_a_repository_seeds_main_with_an_initial_commit(
 
 
 async def test_repositories_require_authentication(client: AsyncClient) -> None:
-    assert (await client.get("/repositories")).status_code == 401
+    assert (await client.get("/api/repositories")).status_code == 401
 
 
 async def test_duplicate_repository_names_are_rejected_case_insensitively(
@@ -83,7 +83,7 @@ async def test_duplicate_repository_names_are_rejected_case_insensitively(
     await create_repo(client, admin["headers"], name="Budget")
 
     response = await client.post(
-        "/repositories",
+        "/api/repositories",
         headers=admin["headers"],
         files={"file": ("b.xlsx", make_xlsx())},
         data={"name": "budget"},
@@ -95,7 +95,7 @@ async def test_duplicate_repository_names_are_rejected_case_insensitively(
 async def test_upload_content_must_match_its_extension(client: AsyncClient, admin: dict) -> None:
     """A spreadsheet renamed to .docx would explode inside the diff engine later."""
     response = await client.post(
-        "/repositories",
+        "/api/repositories",
         headers=admin["headers"],
         files={"file": ("fake.docx", make_xlsx())},
         data={"name": "Impostor"},
@@ -110,7 +110,7 @@ async def test_unsupported_file_types_are_rejected(
     client: AsyncClient, admin: dict, filename: str
 ) -> None:
     response = await client.post(
-        "/repositories",
+        "/api/repositories",
         headers=admin["headers"],
         files={"file": (filename, b"whatever")},
         data={"name": f"repo-{filename}"},
@@ -121,7 +121,7 @@ async def test_unsupported_file_types_are_rejected(
 
 async def test_empty_uploads_are_rejected(client: AsyncClient, admin: dict) -> None:
     response = await client.post(
-        "/repositories",
+        "/api/repositories",
         headers=admin["headers"],
         files={"file": ("empty.docx", b"")},
         data={"name": "Empty"},
@@ -183,7 +183,7 @@ async def test_identical_content_does_not_create_an_empty_commit(
     assert body["created"] is False
     assert body["commit"]["id"] == repo["commit"]["id"]
 
-    history = await client.get(f"/repositories/{repo_id}/commits", headers=admin["headers"])
+    history = await client.get(f"/api/repositories/{repo_id}/commits", headers=admin["headers"])
     assert len(history.json()) == 1
 
 
@@ -210,7 +210,7 @@ async def test_history_is_returned_newest_first(client: AsyncClient, admin: dict
             message=f"draft {index}",
         )
 
-    history = await client.get(f"/repositories/{repo_id}/commits", headers=admin["headers"])
+    history = await client.get(f"/api/repositories/{repo_id}/commits", headers=admin["headers"])
 
     messages = [c["message"] for c in history.json()]
     assert messages == ["draft 3", "draft 2", "draft 1", "Initial commit"]
@@ -247,7 +247,7 @@ async def test_stale_expected_head_is_rejected_instead_of_overwriting(
     assert second_code == 409
     assert "moved on" in second_body["detail"]
 
-    history = await client.get(f"/repositories/{repo_id}/commits", headers=admin["headers"])
+    history = await client.get(f"/api/repositories/{repo_id}/commits", headers=admin["headers"])
     contents = [c["message"] for c in history.json()]
     assert contents.count("update") == 1, "the rejected save must not be in history"
 
@@ -275,7 +275,9 @@ async def test_branching_forks_history_without_affecting_main(
     base_commit = repo["commit"]["id"]
 
     created = await client.post(
-        f"/repositories/{repo_id}/branches", headers=admin["headers"], json={"name": "alice-edits"}
+        f"/api/repositories/{repo_id}/branches",
+        headers=admin["headers"],
+        json={"name": "alice-edits"},
     )
     assert created.status_code == 201
     assert created.json()["head_commit_id"] == base_commit
@@ -291,7 +293,7 @@ async def test_branching_forks_history_without_affecting_main(
     )
 
     branches = (
-        await client.get(f"/repositories/{repo_id}/branches", headers=admin["headers"])
+        await client.get(f"/api/repositories/{repo_id}/branches", headers=admin["headers"])
     ).json()
     by_name = {b["name"]: b for b in branches}
 
@@ -306,7 +308,7 @@ async def test_branch_from_an_older_commit(client: AsyncClient, admin: dict) -> 
     await commit(client, admin["headers"], repo_id, make_docx(["Later work."]))
 
     created = await client.post(
-        f"/repositories/{repo_id}/branches",
+        f"/api/repositories/{repo_id}/branches",
         headers=admin["headers"],
         json={"name": "from-root", "from_commit_id": root_commit},
     )
@@ -319,11 +321,11 @@ async def test_duplicate_branch_names_are_rejected(client: AsyncClient, admin: d
     repo = await create_repo(client, admin["headers"])
     repo_id = repo["repository"]["id"]
     await client.post(
-        f"/repositories/{repo_id}/branches", headers=admin["headers"], json={"name": "dup"}
+        f"/api/repositories/{repo_id}/branches", headers=admin["headers"], json={"name": "dup"}
     )
 
     again = await client.post(
-        f"/repositories/{repo_id}/branches", headers=admin["headers"], json={"name": "dup"}
+        f"/api/repositories/{repo_id}/branches", headers=admin["headers"], json={"name": "dup"}
     )
 
     assert again.status_code == 409
@@ -336,7 +338,7 @@ async def test_invalid_branch_names_are_rejected(
     repo = await create_repo(client, admin["headers"])
 
     response = await client.post(
-        f"/repositories/{repo['repository']['id']}/branches",
+        f"/api/repositories/{repo['repository']['id']}/branches",
         headers=admin["headers"],
         json={"name": name},
     )
@@ -349,7 +351,7 @@ async def test_the_default_branch_cannot_be_deleted(client: AsyncClient, admin: 
     repo_id = repo["repository"]["id"]
 
     response = await client.delete(
-        f"/repositories/{repo_id}/branches/main", headers=admin["headers"]
+        f"/api/repositories/{repo_id}/branches/main", headers=admin["headers"]
     )
 
     assert response.status_code == 409
@@ -359,16 +361,16 @@ async def test_deleting_a_feature_branch(client: AsyncClient, admin: dict) -> No
     repo = await create_repo(client, admin["headers"])
     repo_id = repo["repository"]["id"]
     await client.post(
-        f"/repositories/{repo_id}/branches", headers=admin["headers"], json={"name": "scratch"}
+        f"/api/repositories/{repo_id}/branches", headers=admin["headers"], json={"name": "scratch"}
     )
 
     deleted = await client.delete(
-        f"/repositories/{repo_id}/branches/scratch", headers=admin["headers"]
+        f"/api/repositories/{repo_id}/branches/scratch", headers=admin["headers"]
     )
 
     assert deleted.status_code == 204
     branches = (
-        await client.get(f"/repositories/{repo_id}/branches", headers=admin["headers"])
+        await client.get(f"/api/repositories/{repo_id}/branches", headers=admin["headers"])
     ).json()
     assert [b["name"] for b in branches] == ["main"]
 
@@ -377,7 +379,8 @@ async def test_unknown_branch_is_404(client: AsyncClient, admin: dict) -> None:
     repo = await create_repo(client, admin["headers"])
 
     response = await client.get(
-        f"/repositories/{repo['repository']['id']}/commits?branch=ghost", headers=admin["headers"]
+        f"/api/repositories/{repo['repository']['id']}/commits?branch=ghost",
+        headers=admin["headers"],
     )
 
     assert response.status_code == 404
@@ -393,7 +396,7 @@ async def test_downloading_returns_the_exact_bytes_that_were_uploaded(
     repo = await create_repo(client, admin["headers"], data=data)
     repo_id = repo["repository"]["id"]
 
-    response = await client.get(f"/repositories/{repo_id}/content", headers=admin["headers"])
+    response = await client.get(f"/api/repositories/{repo_id}/content", headers=admin["headers"])
 
     assert response.status_code == 200
     assert response.content == data
@@ -412,9 +415,9 @@ async def test_each_commit_remains_downloadable_after_later_edits(
     await commit(client, admin["headers"], repo_id, make_docx(["Replaced text."]))
 
     old = await client.get(
-        f"/repositories/{repo_id}/commits/{original_commit}/content", headers=admin["headers"]
+        f"/api/repositories/{repo_id}/commits/{original_commit}/content", headers=admin["headers"]
     )
-    latest = await client.get(f"/repositories/{repo_id}/content", headers=admin["headers"])
+    latest = await client.get(f"/api/repositories/{repo_id}/content", headers=admin["headers"])
 
     assert old.content == original
     assert latest.content != original
@@ -425,14 +428,14 @@ async def test_branch_content_is_isolated(client: AsyncClient, admin: dict) -> N
     repo = await create_repo(client, admin["headers"], data=main_data)
     repo_id = repo["repository"]["id"]
     await client.post(
-        f"/repositories/{repo_id}/branches", headers=admin["headers"], json={"name": "bob"}
+        f"/api/repositories/{repo_id}/branches", headers=admin["headers"], json={"name": "bob"}
     )
     bob_data = make_docx(["Bob's line."])
     await commit(client, admin["headers"], repo_id, bob_data, branch="bob")
 
-    on_main = await client.get(f"/repositories/{repo_id}/content", headers=admin["headers"])
+    on_main = await client.get(f"/api/repositories/{repo_id}/content", headers=admin["headers"])
     on_bob = await client.get(
-        f"/repositories/{repo_id}/content?branch=bob", headers=admin["headers"]
+        f"/api/repositories/{repo_id}/content?branch=bob", headers=admin["headers"]
     )
 
     assert on_main.content == main_data
@@ -446,7 +449,7 @@ async def test_commit_from_another_repository_is_not_reachable(
     second = await create_repo(client, admin["headers"], name="Two")
 
     response = await client.get(
-        f"/repositories/{first['repository']['id']}/commits/{second['commit']['id']}",
+        f"/api/repositories/{first['repository']['id']}/commits/{second['commit']['id']}",
         headers=admin["headers"],
     )
 
@@ -460,10 +463,10 @@ async def test_repository_detail_reports_branches_and_commit_count(
     repo_id = repo["repository"]["id"]
     await commit(client, admin["headers"], repo_id, make_docx(["Two."]))
     await client.post(
-        f"/repositories/{repo_id}/branches", headers=admin["headers"], json={"name": "side"}
+        f"/api/repositories/{repo_id}/branches", headers=admin["headers"], json={"name": "side"}
     )
 
-    detail = (await client.get(f"/repositories/{repo_id}", headers=admin["headers"])).json()
+    detail = (await client.get(f"/api/repositories/{repo_id}", headers=admin["headers"])).json()
 
     assert detail["commit_count"] == 2
     assert sorted(b["name"] for b in detail["branches"]) == ["main", "side"]

@@ -1,0 +1,560 @@
+"""Server-rendered pages.
+
+These routes call the same service layer the JSON API does — the UI is a second
+presentation of one system, not a parallel implementation. The differences are
+only in shape: forms instead of JSON bodies, and a redirect after every mutation
+so a refresh does not re-submit (POST/redirect/GET).
+"""
+
+from __future__ import annotations
+
+import uuid
+from typing import Annotated
+from urllib.parse import quote
+
+from fastapi import APIRouter, File, Form, Request, UploadFile
+from fastapi.responses import RedirectResponse
+from sqlalchemy import select
+
+from app.api.deps import DbSession
+from app.config import settings
+from app.models.repository import Commit
+from app.models.user import User, UserRole, UserStatus
+from app.services import auth as auth_service
+from app.services import merges as merge_service
+from app.services import repositories as repo_service
+from app.web.deps import WebAdmin, WebUser
+from app.web.templates import render
+
+router = APIRouter(tags=["web"], include_in_schema=False)
+
+MAX_HISTORY = 100
+
+
+def _redirect(path: str, message: str | None = None, kind: str = "success") -> RedirectResponse:
+    """POST/redirect/GET, carrying a flash message in the query string.
+
+    A query parameter rather than a session store: this app has no server-side
+    session, and a one-line status message does not justify adding one.
+    """
+    if message:
+        separator = "&" if "?" in path else "?"
+        path = f"{path}{separator}message={quote(message, safe='')}&kind={kind}"
+    return RedirectResponse(path, status_code=303)
+
+
+@router.get("/")
+async def home():
+    return RedirectResponse("/repositories", status_code=303)
+
+
+# ------------------------------------------------------------ repository list
+
+
+@router.get("/repositories")
+async def repository_list(request: Request, user: WebUser, session: DbSession):
+    repositories = await repo_service.list_repositories(session)
+
+    rows = []
+    for repository in repositories:
+        branches = await repo_service.list_branches(session, repository.id)
+        latest = (
+            await session.execute(
+                select(Commit)
+                .where(Commit.repository_id == repository.id)
+                .order_by(Commit.created_at.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        rows.append(
+            {
+                "repository": repository,
+                "branch_count": len(branches),
+                "commit_count": await repo_service.count_commits(session, repository.id),
+                "updated_at": latest.created_at if latest else repository.created_at,
+                "last_author": latest.author if latest else None,
+            }
+        )
+
+    rows.sort(key=lambda row: row["updated_at"], reverse=True)
+    return render(
+        request,
+        "repos/list.html",
+        {
+            "user": user,
+            "nav": "repositories",
+            "repositories": rows,
+            "max_upload_mb": settings.max_upload_mb,
+        },
+    )
+
+
+@router.post("/repositories")
+async def create_repository(
+    user: WebUser,
+    session: DbSession,
+    file: Annotated[UploadFile, File()],
+    name: Annotated[str | None, Form()] = None,
+    description: Annotated[str | None, Form()] = None,
+):
+    """Create a document.
+
+    Failures redirect back rather than re-rendering the list inline: a rollback
+    expires every ORM object loaded in this session, and rendering an expired
+    `user` would trigger a lazy load from inside the template — which cannot run
+    async and blows up. Redirecting also keeps the POST/redirect/GET pattern
+    consistent with every other mutation here.
+    """
+    data = await file.read()
+    if not data:
+        return _redirect("/repositories", "The uploaded file was empty.", "error")
+    if len(data) > settings.max_upload_bytes:
+        return _redirect(
+            "/repositories", f"File is larger than {settings.max_upload_mb} MB.", "error"
+        )
+
+    try:
+        repository, _, _ = await repo_service.create_repository(
+            session,
+            name=name or (file.filename or "untitled"),
+            filename=file.filename or "untitled",
+            data=data,
+            author=user,
+            description=description or None,
+        )
+    except repo_service.RepositoryError as exc:
+        await session.rollback()
+        return _redirect("/repositories", exc.message, "error")
+
+    await session.commit()
+    return _redirect(f"/repositories/{repository.id}", "Document created.")
+
+
+# ---------------------------------------------------------- repository detail
+
+
+@router.get("/repositories/{repository_id}")
+async def repository_detail(
+    request: Request,
+    repository_id: uuid.UUID,
+    user: WebUser,
+    session: DbSession,
+    branch: str | None = None,
+):
+    try:
+        repository = await repo_service.get_repository(session, repository_id)
+        branches = await repo_service.list_branches(session, repository_id)
+        current = await repo_service.get_branch(
+            session, repository_id, branch or repository.default_branch
+        )
+        commits = await repo_service.commit_history(
+            session,
+            repository_id=repository_id,
+            head_commit_id=current.head_commit_id,
+            limit=MAX_HISTORY,
+        )
+        merges = await merge_service.list_merge_requests(session, repository_id)
+    except repo_service.RepositoryError as exc:
+        return _redirect("/repositories", exc.message, "error")
+
+    return render(
+        request,
+        "repos/detail.html",
+        {
+            "user": user,
+            "nav": "repositories",
+            "repository": repository,
+            "branches": branches,
+            "branch": current,
+            "commits": commits,
+            "merges": merges,
+            "error": request.query_params.get("error"),
+        },
+    )
+
+
+@router.post("/repositories/{repository_id}/commits")
+async def create_commit(
+    repository_id: uuid.UUID,
+    user: WebUser,
+    session: DbSession,
+    file: Annotated[UploadFile, File()],
+    branch: Annotated[str, Form()],
+    message: Annotated[str, Form()] = "",
+    expected_head_id: Annotated[uuid.UUID | None, Form()] = None,
+):
+    back = f"/repositories/{repository_id}?branch={branch}"
+    data = await file.read()
+    if not data:
+        return _redirect(back, "The uploaded file was empty.", "error")
+
+    try:
+        repository = await repo_service.get_repository(session, repository_id)
+        target = await repo_service.get_branch(session, repository_id, branch)
+        _, created = await repo_service.commit_to_branch(
+            session,
+            repository=repository,
+            branch=target,
+            data=data,
+            author=user,
+            message=message or "Update",
+            expected_head_id=expected_head_id,
+        )
+    except repo_service.RepositoryError as exc:
+        await session.rollback()
+        return _redirect(back, exc.message, "error")
+
+    await session.commit()
+    return _redirect(
+        back,
+        "Committed." if created else "No changes — that file is identical to the current version.",
+        "success" if created else "info",
+    )
+
+
+@router.post("/repositories/{repository_id}/branches")
+async def create_branch(
+    repository_id: uuid.UUID,
+    user: WebUser,
+    session: DbSession,
+    name: Annotated[str, Form()],
+    from_branch: Annotated[str | None, Form()] = None,
+):
+    try:
+        repository = await repo_service.get_repository(session, repository_id)
+        created = await repo_service.create_branch(
+            session, repository=repository, name=name, author=user, from_branch=from_branch
+        )
+    except repo_service.RepositoryError as exc:
+        await session.rollback()
+        return _redirect(f"/repositories/{repository_id}", exc.message, "error")
+
+    await session.commit()
+    return _redirect(
+        f"/repositories/{repository_id}?branch={created.name}",
+        f"Branch {created.name!r} created. Your edits here will not affect other branches.",
+    )
+
+
+@router.post("/repositories/{repository_id}/branches/{branch_name:path}/delete")
+async def delete_branch(
+    repository_id: uuid.UUID, branch_name: str, _: WebUser, session: DbSession
+):
+    try:
+        repository = await repo_service.get_repository(session, repository_id)
+        branch = await repo_service.get_branch(session, repository_id, branch_name)
+        await repo_service.delete_branch(session, repository=repository, branch=branch)
+    except repo_service.RepositoryError as exc:
+        await session.rollback()
+        return _redirect(f"/repositories/{repository_id}", exc.message, "error")
+
+    await session.commit()
+    return _redirect(f"/repositories/{repository_id}", f"Branch {branch_name!r} deleted.")
+
+
+# ------------------------------------------------------------- commit + diff
+
+
+@router.get("/repositories/{repository_id}/commits/{commit_id}")
+async def commit_detail(
+    request: Request,
+    repository_id: uuid.UUID,
+    commit_id: uuid.UUID,
+    user: WebUser,
+    session: DbSession,
+):
+    try:
+        repository = await repo_service.get_repository(session, repository_id)
+        commit = await repo_service.get_commit(session, commit_id)
+    except repo_service.RepositoryError as exc:
+        return _redirect("/repositories", exc.message, "error")
+
+    if commit.repository_id != repository.id:
+        return _redirect(f"/repositories/{repository_id}", "Commit not found.", "error")
+
+    parents = [await repo_service.get_commit(session, pid) for pid in commit.parent_ids]
+    return render(
+        request,
+        "repos/commit.html",
+        {
+            "user": user,
+            "nav": "repositories",
+            "repository": repository,
+            "commit": commit,
+            "parents": parents,
+            "diff": commit.diff_json,
+        },
+    )
+
+
+@router.get("/repositories/{repository_id}/compare")
+async def compare(
+    request: Request,
+    repository_id: uuid.UUID,
+    user: WebUser,
+    session: DbSession,
+    base: str | None = None,
+    other: str | None = None,
+):
+    try:
+        repository = await repo_service.get_repository(session, repository_id)
+        branches = await repo_service.list_branches(session, repository_id)
+    except repo_service.RepositoryError as exc:
+        return _redirect("/repositories", exc.message, "error")
+
+    base = base or repository.default_branch
+    other = other or next(
+        (b.name for b in branches if b.name != base), repository.default_branch
+    )
+
+    context = {
+        "user": user,
+        "nav": "repositories",
+        "repository": repository,
+        "branches": branches,
+        "base": base,
+        "other": other,
+        "diff": None,
+        "error": None,
+    }
+
+    try:
+        base_commit = await repo_service.resolve_revision(session, repository, base)
+        other_commit = await repo_service.resolve_revision(session, repository, other)
+        result = await repo_service.diff_commits(
+            session,
+            repository=repository,
+            base_commit_id=base_commit.id,
+            other_commit_id=other_commit.id,
+        )
+        context["diff"] = result.to_dict()
+    except repo_service.RepositoryError as exc:
+        context["error"] = exc.message
+
+    return render(request, "repos/compare.html", context)
+
+
+# ------------------------------------------------------------------- merges
+
+
+@router.post("/repositories/{repository_id}/merges")
+async def start_merge(
+    repository_id: uuid.UUID,
+    user: WebUser,
+    session: DbSession,
+    source: Annotated[str, Form()],
+    target: Annotated[str, Form()],
+):
+    try:
+        repository = await repo_service.get_repository(session, repository_id)
+        merge, _ = await merge_service.start_merge(
+            session,
+            repository=repository,
+            source_branch=source,
+            target_branch=target,
+            author=user,
+        )
+    except repo_service.RepositoryError as exc:
+        await session.rollback()
+        return _redirect(f"/repositories/{repository_id}", exc.message, "error")
+
+    await session.commit()
+    return _redirect(f"/repositories/{repository_id}/merges/{merge.id}")
+
+
+@router.get("/repositories/{repository_id}/merges/{merge_id}")
+async def merge_detail(
+    request: Request,
+    repository_id: uuid.UUID,
+    merge_id: uuid.UUID,
+    user: WebUser,
+    session: DbSession,
+):
+    try:
+        repository = await repo_service.get_repository(session, repository_id)
+        merge = await merge_service.get_merge_request(session, merge_id)
+    except repo_service.RepositoryError as exc:
+        return _redirect(f"/repositories/{repository_id}", exc.message, "error")
+
+    if merge.repository_id != repository.id:
+        return _redirect(f"/repositories/{repository_id}", "Merge not found.", "error")
+
+    data = merge.conflict_data or {}
+    conflicts = data.get("conflicts", [])
+    return render(
+        request,
+        "merges/detail.html",
+        {
+            "user": user,
+            "nav": "repositories",
+            "repository": repository,
+            "merge": merge,
+            "conflicts": conflicts,
+            "unresolved": sum(1 for c in conflicts if c.get("resolution") is None),
+            "fast_forward": bool(data.get("fast_forward")),
+            "error": request.query_params.get("error"),
+        },
+    )
+
+
+@router.post("/repositories/{repository_id}/merges/{merge_id}/resolve")
+async def resolve_merge(
+    request: Request,
+    repository_id: uuid.UUID,
+    merge_id: uuid.UUID,
+    user: WebUser,
+    session: DbSession,
+):
+    """Collect the radio/textarea pairs the conflict form posts.
+
+    Fields are named ``choice__<id>`` and ``text__<id>`` because a conflict id is
+    not known until the merge is analysed, so the form cannot use fixed names.
+    """
+    form = await request.form()
+    resolutions: dict[str, dict] = {}
+    for key, value in form.items():
+        if not key.startswith("choice__") or not value:
+            continue
+        conflict_id = key.removeprefix("choice__")
+        entry: dict = {"choice": value}
+        if value == "manual":
+            entry["text"] = form.get(f"text__{conflict_id}") or ""
+        resolutions[conflict_id] = entry
+
+    back = f"/repositories/{repository_id}/merges/{merge_id}"
+    if not resolutions:
+        return _redirect(back, "Nothing selected.", "info")
+
+    try:
+        merge = await merge_service.get_merge_request(session, merge_id)
+        await merge_service.resolve_conflicts(
+            session, merge=merge, resolutions=resolutions, user=user
+        )
+    except repo_service.RepositoryError as exc:
+        await session.rollback()
+        return _redirect(back, exc.message, "error")
+
+    await session.commit()
+    return _redirect(back, "Decisions saved.")
+
+
+@router.post("/repositories/{repository_id}/merges/{merge_id}/complete")
+async def complete_merge(
+    repository_id: uuid.UUID,
+    merge_id: uuid.UUID,
+    user: WebUser,
+    session: DbSession,
+    message: Annotated[str | None, Form()] = None,
+):
+    back = f"/repositories/{repository_id}/merges/{merge_id}"
+    try:
+        repository = await repo_service.get_repository(session, repository_id)
+        merge = await merge_service.get_merge_request(session, merge_id)
+        merge, commit = await merge_service.complete_merge(
+            session, repository=repository, merge=merge, author=user, message=message
+        )
+    except repo_service.RepositoryError as exc:
+        await session.rollback()
+        return _redirect(back, exc.message, "error")
+
+    await session.commit()
+    return _redirect(
+        f"/repositories/{repository_id}",
+        f"Merged into {merge.target_branch!r}."
+        if commit
+        else f"Fast-forwarded {merge.target_branch!r}.",
+    )
+
+
+@router.post("/repositories/{repository_id}/merges/{merge_id}/abandon")
+async def abandon_merge(
+    repository_id: uuid.UUID, merge_id: uuid.UUID, _: WebUser, session: DbSession
+):
+    back = f"/repositories/{repository_id}/merges/{merge_id}"
+    try:
+        merge = await merge_service.get_merge_request(session, merge_id)
+        await merge_service.abandon_merge(session, merge)
+    except repo_service.RepositoryError as exc:
+        await session.rollback()
+        return _redirect(back, exc.message, "error")
+
+    await session.commit()
+    return _redirect(back, "Merge abandoned. Nothing was written.")
+
+
+# -------------------------------------------------------------------- admin
+
+
+@router.get("/admin/users")
+async def admin_users(request: Request, admin: WebAdmin, session: DbSession):
+    users = list(
+        (await session.execute(select(User).order_by(User.created_at))).scalars().all()
+    )
+    return render(
+        request,
+        "admin/users.html",
+        {
+            "user": admin,
+            "nav": "admin",
+            "users": users,
+            "pending": [u for u in users if u.status is UserStatus.pending],
+            "min_password_length": settings.min_password_length,
+            "error": request.query_params.get("error"),
+        },
+    )
+
+
+async def _admin_action(session, admin: User, user_id: uuid.UUID, **changes):
+    user = await session.get(User, user_id)
+    if user is None:
+        return _redirect("/admin/users", "User not found.", "error")
+    try:
+        await auth_service.set_user_state(session, user, acting_admin_id=admin.id, **changes)
+    except auth_service.AuthError as exc:
+        await session.rollback()
+        return _redirect("/admin/users", exc.message, "error")
+    await session.commit()
+    return None
+
+
+@router.post("/admin/users/{user_id}/approve")
+async def approve_user(user_id: uuid.UUID, admin: WebAdmin, session: DbSession):
+    failure = await _admin_action(session, admin, user_id, status=UserStatus.active)
+    return failure or _redirect("/admin/users", "Account activated.")
+
+
+@router.post("/admin/users/{user_id}/disable")
+async def disable_user(user_id: uuid.UUID, admin: WebAdmin, session: DbSession):
+    failure = await _admin_action(session, admin, user_id, status=UserStatus.disabled)
+    return failure or _redirect("/admin/users", "Account disabled and signed out everywhere.")
+
+
+@router.post("/admin/users/{user_id}/promote")
+async def promote_user(user_id: uuid.UUID, admin: WebAdmin, session: DbSession):
+    failure = await _admin_action(session, admin, user_id, role=UserRole.admin)
+    return failure or _redirect("/admin/users", "Account promoted to administrator.")
+
+
+@router.post("/admin/users/{user_id}/password")
+async def reset_password(
+    user_id: uuid.UUID,
+    admin: WebAdmin,
+    session: DbSession,
+    new_password: Annotated[str, Form()],
+):
+    if len(new_password) < settings.min_password_length:
+        return _redirect(
+            "/admin/users",
+            f"Password must be at least {settings.min_password_length} characters.",
+            "error",
+        )
+
+    user = await session.get(User, user_id)
+    if user is None:
+        return _redirect("/admin/users", "User not found.", "error")
+
+    await auth_service.admin_reset_password(session, user, new_password=new_password)
+    await session.commit()
+    return _redirect(
+        "/admin/users", f"Password reset for {user.username}. Their sessions were signed out."
+    )

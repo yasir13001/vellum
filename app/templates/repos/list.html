@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+{% block title %}Documents — Collaborator{% endblock %}
+
+{% block content %}
+  <div class="page-head">
+    <div>
+      <h1>Documents</h1>
+      <p class="subtitle">Every document is versioned. Every save is a commit.</p>
+    </div>
+    <button class="btn btn-primary" x-data @click="$refs.newdoc.hidden = !$refs.newdoc.hidden">
+      New document
+    </button>
+  </div>
+
+  {# Reopen the form after a rejected upload so the user is not left staring at
+     an error with no way to retry. #}
+  <div class="card" x-ref="newdoc" {% if flash_kind != 'error' %}hidden{% endif %}
+       style="margin-bottom:1.25rem">
+    <h2>Add a document</h2>
+    <form method="post" action="/repositories" enctype="multipart/form-data">
+      <div class="grid-2">
+        <div class="field">
+          <label for="file">File</label>
+          <input id="file" name="file" type="file" required
+                 accept=".docx,.xlsx,.pptx,.pdf" />
+          <p class="field-hint">.docx, .xlsx, .pptx or .pdf — up to {{ max_upload_mb }} MB.</p>
+        </div>
+        <div class="field">
+          <label for="name">Name <span class="muted">(optional)</span></label>
+          <input id="name" name="name" type="text" placeholder="Defaults to the file name" />
+        </div>
+      </div>
+      <div class="field">
+        <label for="description">Description <span class="muted">(optional)</span></label>
+        <input id="description" name="description" type="text" />
+      </div>
+      <button class="btn btn-primary" type="submit">Create</button>
+    </form>
+  </div>
+
+  {% if repositories %}
+    <div class="card">
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Document</th>
+              <th>Type</th>
+              <th>Branches</th>
+              <th>Commits</th>
+              <th>Last change</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for item in repositories %}
+              <tr>
+                <td>
+                  <a href="/repositories/{{ item.repository.id }}"><strong>{{ item.repository.name }}</strong></a>
+                  {% if item.repository.description %}
+                    <div class="small muted">{{ item.repository.description }}</div>
+                  {% endif %}
+                </td>
+                <td><span class="tag">.{{ item.repository.file_type.value }}</span></td>
+                <td>{{ item.branch_count }}</td>
+                <td>{{ item.commit_count }}</td>
+                <td class="small muted" title="{{ item.updated_at | absolute_time }}">
+                  {{ item.updated_at | relative_time }}
+                  {% if item.last_author %}by {{ item.last_author | display_name }}{% endif %}
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  {% else %}
+    <div class="empty">
+      <p><strong>No documents yet.</strong></p>
+      <p class="small">Upload a Word, Excel, PowerPoint or PDF file to start tracking its history.</p>
+    </div>
+  {% endif %}
+{% endblock %}

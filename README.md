@@ -16,8 +16,8 @@ part that is actually novel — the versioning, merge workflow, and access contr
 | M2 | Content-addressed blob store, repositories, branches, commits | ✅ done |
 | M3 | Structural `.docx` diff engine | ✅ done |
 | M4 | Three-way merge + conflict resolution | ✅ done |
-| M5 | Web UI (Jinja2 + HTMX + Alpine.js) | ⏳ next |
-| M6 | Collabora CODE integration via a WOPI host | ⏳ |
+| M5 | Web UI (Jinja2 + HTMX + Alpine.js) | ✅ done |
+| M6 | Collabora CODE integration via a WOPI host | ⏳ next |
 | M7 | `.xlsx`, `.pdf`, `.pptx` handlers | ⏳ |
 | M8 | mDNS LAN discovery + WebSocket presence | ⏳ |
 | M9 | Deployment scripts, backups, cross-platform pass | ⏳ |
@@ -47,7 +47,8 @@ cp .env.example .env          # then set COLLAB_SECRET_KEY
 uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 ```
 
-Open <http://localhost:8000/docs> for the interactive API.
+Open <http://localhost:8000/> for the web UI, or <http://localhost:8000/api/docs> for the
+interactive API.
 
 Binding to `0.0.0.0` is what makes the server reachable from other machines on the
 LAN. Until mDNS discovery lands (M8), clients connect via `http://<server-ip>:8000`.
@@ -233,6 +234,51 @@ follows the target branch's document.
 | `POST` | `/repositories/{id}/merges/{mid}/resolve` | Record decisions (partial allowed) |
 | `POST` | `/repositories/{id}/merges/{mid}/complete` | Apply and move the target branch |
 | `POST` | `/repositories/{id}/merges/{mid}/abandon` | Discard the merge request |
+
+## Web UI (M5)
+
+Server-rendered Jinja2 with HTMX and Alpine.js. **No build step and no node_modules** —
+deploying is copy-the-folder. Both libraries and the stylesheet are **vendored into
+`app/static/`**, never loaded from a CDN, because the server is expected to run with no
+internet access at all.
+
+The JSON API moved under `/api` so the UI can own the root paths: `/repositories/{id}`
+is a page for a person, `/api/repositories/{id}` is JSON for a script. Both call the
+same service layer — the UI is a second presentation, not a parallel implementation.
+
+Screens:
+
+| Path | What it does |
+|---|---|
+| `/login`, `/register` | First visitor is told they will become the administrator |
+| `/repositories` | Document browser with branch/commit counts and last change |
+| `/repositories/{id}` | Branches, commit form, branch-off form, merges, `git log` history |
+| `/repositories/{id}/commits/{cid}` | One version, with its word-level diff and parents |
+| `/repositories/{id}/compare` | Any two revisions side by side |
+| `/repositories/{id}/merges/{mid}` | **Conflict resolution** — see below |
+| `/admin/users` | Approve, disable, promote, reset passwords |
+
+### Sessions
+
+The API takes a bearer token; a browser can't hold one conveniently, so the UI uses
+HttpOnly `SameSite=Lax` cookies. Two consequences:
+
+- Signed-out browsers get the **login form**, not a JSON 401. A signed-in user who
+  lacks permission gets bounced back with an **explanation** — bouncing them to the
+  login form would silently drop the message, since login just redirects them onward.
+- Access tokens expire in 30 minutes, which would otherwise sign people out mid-task.
+  When the access token is stale but the refresh cookie is good, the request is bounced
+  through `/session/refresh`, which rotates the pair and returns the user to the page
+  they asked for. A *dead* refresh token clears the cookies, so it can't ping-pong.
+- `?next=` only accepts same-site paths — otherwise the login form is an open redirect.
+
+### The conflict screen
+
+The screen that justifies the whole project. For each conflict it shows the **common
+ancestor** both branches started from, then **ours** and **theirs** side by side, and
+asks for a decision: keep one side, revert to the original, or write combined wording
+yourself. Partial resolution is fine — decisions are saved, and completion stays
+disabled until nothing is outstanding.
 
 ## Database migrations
 
