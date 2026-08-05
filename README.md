@@ -17,10 +17,14 @@ part that is actually novel — the versioning, merge workflow, and access contr
 | M3 | Structural `.docx` diff engine | ✅ done |
 | M4 | Three-way merge + conflict resolution | ✅ done |
 | M5 | Web UI (Jinja2 + HTMX + Alpine.js) | ✅ done |
-| M6 | Collabora CODE integration via a WOPI host | ⏳ next |
-| M7 | `.xlsx`, `.pdf`, `.pptx` handlers | ⏳ |
+| M6 | Collabora CODE integration via a WOPI host | ✅ done¹ |
+| M7 | `.xlsx`, `.pdf`, `.pptx` handlers | ⏳ next |
 | M8 | mDNS LAN discovery + WebSocket presence | ⏳ |
 | M9 | Deployment scripts, backups, cross-platform pass | ⏳ |
+
+¹ The WOPI protocol is fully implemented and tested, including a replay of the exact
+call sequence Collabora makes. It has **not yet been run against a real Collabora
+container** — see [In-browser editing](#in-browser-editing-m6).
 
 ## Stack
 
@@ -271,6 +275,71 @@ HttpOnly `SameSite=Lax` cookies. Two consequences:
   through `/session/refresh`, which rotates the pair and returns the user to the page
   they asked for. A *dead* refresh token clears the cookies, so it can't ping-pong.
 - `?next=` only accepts same-site paths — otherwise the login form is an open redirect.
+
+## In-browser editing (M6)
+
+Collabora CODE renders and edits the document; this codebase is the other half of the
+WOPI contract. **Every save from the editor becomes a commit** — that is the whole
+point, and it is what turns an ordinary document server into a versioned one.
+
+```
+GET  /wopi/files/{id}           CheckFileInfo — metadata and permissions
+GET  /wopi/files/{id}/contents  GetFile
+POST /wopi/files/{id}/contents  PutFile  → creates a commit
+POST /wopi/files/{id}           LOCK / GET_LOCK / REFRESH_LOCK / UNLOCK
+GET  /wopi/status               is editing configured, and for which types
+```
+
+### Configuration: three URLs, not one
+
+This is the usual reason a WOPI setup fails, so they are deliberately separate:
+
+| Setting | Who uses it |
+|---|---|
+| `COLLAB_COLLABORA_PUBLIC_URL` | the **browser**, loading the editor |
+| `COLLAB_COLLABORA_INTERNAL_URL` | **this server**, fetching discovery (a container name under Docker) |
+| `COLLAB_WOPI_HOST_URL` | **Collabora**, calling back to this server |
+
+`COLLAB_WOPI_HOST_URL` must never be `localhost` — inside the Collabora container that
+resolves to Collabora itself. Use the LAN address or the compose service name.
+
+Leave these unset and editing is simply off: the editor page says so and points at the
+download/edit/upload path, which always works.
+
+```bash
+SERVER_HOST=192.168.1.50 COLLAB_SECRET_KEY=$(python -c "import secrets;print(secrets.token_urlsafe(48))") \
+  docker compose up -d
+```
+
+### Design notes
+
+- **WOPI tokens are not session tokens.** They travel in query strings and are handed
+  to the document server, so they are issued separately and scoped to one repository
+  *and one branch* — a leaked WOPI token can edit one document, not the account. A
+  session token is explicitly rejected as a WOPI token.
+- **The token is POSTed into the iframe, never put in the URL**, keeping it out of
+  browser history, referrer headers and access logs.
+- **`Version` is the head commit id.** Collabora caches on it; a `Version` that does not
+  move when content does serves users a stale document.
+- **Locking is implemented properly**, including returning the current lock in
+  `X-WOPI-Lock` on a 409. Hosts that skip this cause editors to fail saves silently.
+  Locks expire, so a crashed browser cannot hold a document forever.
+- **Save As and Rename return 501.** Both would create a document outside the
+  repository's history, which is the one thing this system exists to prevent.
+- Autosave fires constantly, so an unchanged save is a no-op rather than an empty commit.
+
+### Verification status
+
+The protocol is covered by 38 tests, including a replay of the full sequence Collabora
+performs (CheckFileInfo → GetFile → Lock → PutFile → CheckFileInfo → Unlock) and a test
+asserting the token the editor page embeds actually authenticates against the WOPI
+endpoint. A stub editor in a separate process completed the handshake over real HTTP,
+driven by a real browser.
+
+**Not yet verified against a real Collabora container** — Docker Desktop would not start
+on the development machine. What remains unproven is Collabora's own behaviour against
+this host: its exact discovery XML, and whether it accepts every CheckFileInfo field as
+returned. Run `docker compose up` and open a document to close that gap.
 
 ### The conflict screen
 

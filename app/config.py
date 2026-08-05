@@ -6,6 +6,7 @@ same build runs as a Windows service, a Linux systemd unit, or a container.
 
 from __future__ import annotations
 
+import os
 import secrets
 from functools import lru_cache
 from pathlib import Path
@@ -18,10 +19,16 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # server behaves the same regardless of the working directory it was started in.
 BASE_DIR = Path(__file__).resolve().parent.parent
 
+# Which dotenv file to read. Overridable so the test suite can point it at a
+# path that does not exist: otherwise a developer's local .env silently changes
+# test outcomes, and the suite passes or fails depending on whose machine it is
+# running on.
+ENV_FILE = os.environ.get("COLLAB_ENV_FILE", ".env")
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=ENV_FILE,
         env_file_encoding="utf-8",
         env_prefix="COLLAB_",
         extra="ignore",
@@ -62,6 +69,29 @@ class Settings(BaseSettings):
     # limit exists so one user cannot fill the server's disk in a single request.
     max_upload_mb: int = 100
 
+    # --- Collabora CODE / WOPI -------------------------------------------
+    # Three separate URLs because they are genuinely three different network
+    # paths, and conflating them is the classic reason a WOPI setup fails:
+    #
+    #   collabora_public_url  - what the *browser* loads the editor from
+    #   collabora_internal_url - what *this server* calls for discovery
+    #                            (inside Docker that is often a service name)
+    #   wopi_host_url         - what *Collabora* calls back to reach this server;
+    #                            it cannot use "localhost", which would resolve to
+    #                            the Collabora container itself
+    collabora_public_url: str | None = None
+    collabora_internal_url: str | None = None
+    wopi_host_url: str | None = None
+    # Collabora on a LAN is commonly behind a self-signed certificate. Turn this
+    # on if you have given it a certificate this server actually trusts.
+    collabora_verify_tls: bool = False
+
+    # Editing sessions are long; the token has to outlive a lunch break.
+    wopi_token_ttl_minutes: int = 600
+    # WOPI specifies 30-minute locks, refreshed by the editor while it is open.
+    wopi_lock_ttl_minutes: int = 30
+    discovery_cache_seconds: int = 600
+
     # HS256 keys shorter than the 256-bit hash output weaken every token issued
     # (RFC 7518 §3.2). Refuse to start rather than warn on each signature.
     MIN_SECRET_KEY_LENGTH: ClassVar[int] = 32
@@ -92,6 +122,17 @@ class Settings(BaseSettings):
     @property
     def blob_dir(self) -> Path:
         return self.storage_dir / "blobs"
+
+    @property
+    def collabora_discovery_url(self) -> str | None:
+        """Where to fetch Collabora's discovery XML from, server-side."""
+        base = self.collabora_internal_url or self.collabora_public_url
+        return f"{base.rstrip('/')}/hosting/discovery" if base else None
+
+    @property
+    def editing_enabled(self) -> bool:
+        """In-browser editing needs both a Collabora URL and a way back here."""
+        return bool(self.collabora_public_url and self.wopi_host_url)
 
 
 @lru_cache

@@ -24,6 +24,7 @@ from app.web.deps import (
     RedirectToRefresh,
     login_redirect,
 )
+from app.wopi import wopi_router
 
 STATIC_DIR = Path(BASE_DIR) / "app" / "static"
 
@@ -67,6 +68,9 @@ def create_app() -> FastAPI:
 
     app.include_router(api_router)
     app.include_router(web_router)
+    # Called by the Collabora container, not by a browser, so it lives outside
+    # both the /api prefix and the cookie-session layer.
+    app.include_router(wopi_router)
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
     @app.exception_handler(RedirectToLogin)

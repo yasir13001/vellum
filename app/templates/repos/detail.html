@@ -11,6 +11,9 @@
       </p>
     </div>
     <div class="row">
+      <a class="btn btn-primary" href="/repositories/{{ repository.id }}/edit?branch={{ branch.name }}">
+        Edit in browser
+      </a>
       <a class="btn" href="/api/repositories/{{ repository.id }}/content?branch={{ branch.name }}">
         Download
       </a>

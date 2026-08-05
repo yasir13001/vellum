@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import uuid
 from typing import Annotated
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 from fastapi import APIRouter, File, Form, Request, UploadFile
 from fastapi.responses import RedirectResponse
@@ -25,6 +25,9 @@ from app.services import merges as merge_service
 from app.services import repositories as repo_service
 from app.web.deps import WebAdmin, WebUser
 from app.web.templates import render
+from app.wopi import discovery
+from app.wopi.tokens import WopiFileId
+from app.wopi.tokens import create_access_token as create_wopi_token
 
 router = APIRouter(tags=["web"], include_in_schema=False)
 
@@ -332,6 +335,77 @@ async def compare(
         context["error"] = exc.message
 
     return render(request, "repos/compare.html", context)
+
+
+# ---------------------------------------------------------- in-browser editor
+
+
+@router.get("/repositories/{repository_id}/edit")
+async def edit_document(
+    request: Request,
+    repository_id: uuid.UUID,
+    user: WebUser,
+    session: DbSession,
+    branch: str | None = None,
+):
+    """Open the document in Collabora.
+
+    The page always renders: if editing is not configured or Collabora cannot be
+    reached, it explains why and points at the download/upload path, which keeps
+    working regardless. A blank iframe with no explanation would look like a bug.
+    """
+    try:
+        repository = await repo_service.get_repository(session, repository_id)
+        current = await repo_service.get_branch(
+            session, repository_id, branch or repository.default_branch
+        )
+    except repo_service.RepositoryError as exc:
+        return _redirect("/repositories", exc.message, "error")
+
+    context = {
+        "user": user,
+        "nav": "repositories",
+        "repository": repository,
+        "branch": current,
+        "error": None,
+        "editor_src": None,
+        "access_token": None,
+        "access_token_ttl": 0,
+        "collabora_origin": "",
+    }
+
+    if not settings.editing_enabled:
+        context["error"] = (
+            "In-browser editing is not configured on this server. An administrator "
+            "needs to set COLLAB_COLLABORA_PUBLIC_URL and COLLAB_WOPI_HOST_URL."
+        )
+        return render(request, "repos/edit.html", context)
+
+    try:
+        urlsrc = await discovery.editor_url_for(repository.file_type)
+    except discovery.DiscoveryError as exc:
+        context["error"] = str(exc)
+        return render(request, "repos/edit.html", context)
+
+    file_id = WopiFileId(repository_id=repository.id, branch=current.name)
+    token, expires_at = create_wopi_token(user_id=user.id, file_id=file_id, can_write=True)
+    wopi_src = f"{settings.wopi_host_url.rstrip('/')}/wopi/files/{file_id.encode()}"
+
+    context.update(
+        {
+            "editor_src": discovery.build_editor_src(urlsrc, wopi_src=wopi_src),
+            "access_token": token,
+            # Collabora expects milliseconds since the epoch.
+            "access_token_ttl": int(expires_at.timestamp() * 1000),
+            "collabora_origin": _origin(settings.collabora_public_url),
+        }
+    )
+    return render(request, "repos/edit.html", context)
+
+
+def _origin(url: str) -> str:
+    parsed = urlparse(url)
+    return f"{parsed.scheme}://{parsed.netloc}"
 
 
 # ------------------------------------------------------------------- merges

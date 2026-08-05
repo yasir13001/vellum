@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% block title %}Editing {{ repository.name }}{% endblock %}
+{% block main_class %}editor-page{% endblock %}
+
+{% block content %}
+  <div class="editor-bar">
+    <div>
+      <a href="/repositories/{{ repository.id }}?branch={{ branch.name }}">← {{ repository.name }}</a>
+      <span class="muted small">on branch <span class="mono">{{ branch.name }}</span></span>
+    </div>
+    <div class="row">
+      <span class="small muted" id="save-status">Every save becomes a commit</span>
+      <a class="btn btn-sm" href="/repositories/{{ repository.id }}?branch={{ branch.name }}">
+        Done editing
+      </a>
+    </div>
+  </div>
+
+  {% if error %}
+    <div class="flash flash-error">
+      <strong>The editor is not available.</strong>
+      <p class="small" style="margin:0.35rem 0 0">{{ error }}</p>
+      <p class="small" style="margin:0.35rem 0 0">
+        You can still
+        <a href="/api/repositories/{{ repository.id }}/content?branch={{ branch.name }}">download</a>
+        the file, edit it locally, and upload it again from the document page.
+      </p>
+    </div>
+  {% else %}
+    {# Collabora is launched by POSTing the access token into a hidden form
+       targeting the iframe: putting the token in the URL would leak it through
+       browser history, referrers and server logs. #}
+    <form id="editor-form" method="post" target="collabora-frame" action="{{ editor_src }}">
+      <input type="hidden" name="access_token" value="{{ access_token }}" />
+      <input type="hidden" name="access_token_ttl" value="{{ access_token_ttl }}" />
+    </form>
+    <iframe id="collabora-frame" name="collabora-frame" title="Document editor"
+            allow="clipboard-read; clipboard-write; fullscreen"></iframe>
+    <script>
+      document.getElementById("editor-form").submit();
+
+      // Collabora reports saves over postMessage; surface them so the user can
+      // see that their work has been versioned.
+      window.addEventListener("message", function (event) {
+        if (event.origin !== {{ collabora_origin | tojson }}) return;
+        var message;
+        try { message = JSON.parse(event.data); } catch (e) { return; }
+        var status = document.getElementById("save-status");
+        if (message.MessageId === "Document_Modified") {
+          status.textContent = "Unsaved changes";
+        } else if (message.MessageId === "Action_Save_Resp" || message.MessageId === "Document_Saved") {
+          status.textContent = "Saved — committed at " + new Date().toLocaleTimeString();
+        }
+      });
+    </script>
+  {% endif %}
+{% endblock %}

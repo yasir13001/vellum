@@ -1,0 +1,67 @@
+# Collaborator + Collabora CODE for a LAN deployment.
+#
+# Set SERVER_HOST to the address other machines on the LAN use to reach this
+# box — a hostname, a .local name, or an IP. It must NOT be "localhost":
+# Collabora resolves the WOPI callback URL from inside its own container, where
+# localhost is the container itself.
+#
+#   SERVER_HOST=192.168.1.50 docker compose up -d
+#
+# Windows PowerShell:
+#   $env:SERVER_HOST="192.168.1.50"; docker compose up -d
+
+services:
+  app:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      COLLAB_SECRET_KEY: ${COLLAB_SECRET_KEY:?set a long random value}
+      COLLAB_DATABASE_URL: postgresql+asyncpg://collab:${POSTGRES_PASSWORD:-collab}@db:5432/collaborator
+      COLLAB_STORAGE_DIR: /data/storage
+      # Browser-facing: where the user's browser loads the editor from.
+      COLLAB_COLLABORA_PUBLIC_URL: http://${SERVER_HOST:?set SERVER_HOST}:9980
+      # Server-to-server: this app talking to Collabora inside the compose network.
+      COLLAB_COLLABORA_INTERNAL_URL: http://collabora:9980
+      # Collabora talking back to this app. Must be reachable from that container.
+      COLLAB_WOPI_HOST_URL: http://app:8000
+    volumes:
+      - storage:/data/storage
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: collab
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-collab}
+      POSTGRES_DB: collaborator
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U collab -d collaborator"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  collabora:
+    image: collabora/code:latest
+    ports:
+      - "9980:9980"
+    environment:
+      # Which hosts Collabora will accept WOPI requests from. Escaped regex.
+      aliasgroup1: http://app:8000
+      # TLS is terminated at the LAN boundary, if at all; inside the network the
+      # traffic is plain HTTP, so Collabora's own TLS is switched off.
+      extra_params: --o:ssl.enable=false --o:ssl.termination=false
+      DONT_GEN_SSL_CERT: "true"
+    cap_add:
+      - MKNOD
+    restart: unless-stopped
+
+volumes:
+  storage:
+  pgdata:

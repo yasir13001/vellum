@@ -17,6 +17,10 @@ from pathlib import Path
 import pytest
 
 _TEST_ROOT = Path(tempfile.mkdtemp(prefix="collaborator-tests-"))
+# Ignore any .env in the working tree. A developer's local configuration must
+# not change what the suite asserts — otherwise tests pass on one machine and
+# fail on another for reasons nothing in the repository explains.
+os.environ["COLLAB_ENV_FILE"] = str(_TEST_ROOT / "no-such.env")
 os.environ["COLLAB_SECRET_KEY"] = "test-secret-key-not-for-production"
 os.environ["COLLAB_STORAGE_DIR"] = str(_TEST_ROOT / "storage")
 os.environ["COLLAB_DATABASE_URL"] = f"sqlite+aiosqlite:///{(_TEST_ROOT / 'unused.db').as_posix()}"
