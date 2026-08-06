@@ -2,40 +2,44 @@
 {% block title %}Documents — Collaborator{% endblock %}
 
 {% block content %}
-  <div class="page-head">
-    <div>
-      <h1>Documents</h1>
-      <p class="subtitle">Every document is versioned. Every save is a commit.</p>
+  {# One Alpine component wrapping both the button and the panel. `x-data` has to
+     be on a common ancestor: `$refs` only reaches inside the component that
+     declares it, so putting `x-data` on the button left `$refs.newdoc`
+     undefined and every click threw. #}
+  <div x-data="{ open: {{ 'true' if flash_kind == 'error' else 'false' }} }">
+    <div class="page-head">
+      <div>
+        <h1>Documents</h1>
+        <p class="subtitle">Every document is versioned. Every save is a commit.</p>
+      </div>
+      <button class="btn btn-primary" type="button" @click="open = !open"
+              x-text="open ? 'Cancel' : 'New document'">New document</button>
     </div>
-    <button class="btn btn-primary" x-data @click="$refs.newdoc.hidden = !$refs.newdoc.hidden">
-      New document
-    </button>
-  </div>
 
-  {# Reopen the form after a rejected upload so the user is not left staring at
-     an error with no way to retry. #}
-  <div class="card" x-ref="newdoc" {% if flash_kind != 'error' %}hidden{% endif %}
-       style="margin-bottom:1.25rem">
-    <h2>Add a document</h2>
-    <form method="post" action="/repositories" enctype="multipart/form-data">
-      <div class="grid-2">
-        <div class="field">
-          <label for="file">File</label>
-          <input id="file" name="file" type="file" required
-                 accept=".docx,.xlsx,.pptx,.pdf" />
-          <p class="field-hint">.docx, .xlsx, .pptx or .pdf — up to {{ max_upload_mb }} MB.</p>
+    {# Reopens after a rejected upload so the user is not left staring at an
+       error with no way to retry. #}
+    <div class="card" x-show="open" x-cloak style="margin-bottom:1.25rem">
+      <h2>Add a document</h2>
+      <form method="post" action="/repositories" enctype="multipart/form-data">
+        <div class="grid-2">
+          <div class="field">
+            <label for="file">File</label>
+            <input id="file" name="file" type="file" required
+                   accept=".docx,.xlsx,.pptx,.pdf" />
+            <p class="field-hint">.docx, .xlsx, .pptx or .pdf — up to {{ max_upload_mb }} MB.</p>
+          </div>
+          <div class="field">
+            <label for="name">Name <span class="muted">(optional)</span></label>
+            <input id="name" name="name" type="text" placeholder="Defaults to the file name" />
+          </div>
         </div>
         <div class="field">
-          <label for="name">Name <span class="muted">(optional)</span></label>
-          <input id="name" name="name" type="text" placeholder="Defaults to the file name" />
+          <label for="description">Description <span class="muted">(optional)</span></label>
+          <input id="description" name="description" type="text" />
         </div>
-      </div>
-      <div class="field">
-        <label for="description">Description <span class="muted">(optional)</span></label>
-        <input id="description" name="description" type="text" />
-      </div>
-      <button class="btn btn-primary" type="submit">Create</button>
-    </form>
+        <button class="btn btn-primary" type="submit">Create</button>
+      </form>
+    </div>
   </div>
 
   {% if repositories %}

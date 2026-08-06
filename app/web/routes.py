@@ -388,7 +388,13 @@ async def edit_document(
         return render(request, "repos/edit.html", context)
 
     file_id = WopiFileId(repository_id=repository.id, branch=current.name)
-    token, expires_at = create_wopi_token(user_id=user.id, file_id=file_id, can_write=True)
+    # The origin this particular browser is using — an IP for one colleague, a
+    # .local name for another. It rides in the token so CheckFileInfo can hand it
+    # back to Collabora as PostMessageOrigin.
+    browser_origin = _origin(str(request.base_url))
+    token, expires_at = create_wopi_token(
+        user_id=user.id, file_id=file_id, can_write=True, origin=browser_origin
+    )
     wopi_src = f"{settings.wopi_host_url.rstrip('/')}/wopi/files/{file_id.encode()}"
 
     context.update(

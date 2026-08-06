@@ -137,9 +137,10 @@ async def check_file_info(
         "SupportsExtendedLockLength": True,
         "DisablePrint": False,
         "HidePrintOption": False,
-        # Lets the editor iframe postMessage back to our page (save notices,
-        # close events) without opening the origin up to anyone else.
-        "PostMessageOrigin": settings.wopi_host_url,
+        # Must be the origin the BROWSER is on, not wopi_host_url — that is the
+        # address Collabora uses to reach us, and the two differ by design.
+        # Getting this wrong silently blocks every host/editor message.
+        "PostMessageOrigin": resolved.claims.origin or settings.wopi_host_url,
         "BreadcrumbBrandName": settings.app_name,
         "BreadcrumbDocName": resolved.repository.name,
         "IsUserLocked": bool(lock and lock.held_by_id != resolved.user.id),
@@ -222,7 +223,16 @@ async def put_file(
         resolved.user.username,
         "committed" if created else "no change",
     )
-    return Response(status_code=200, headers={"X-WOPI-ItemVersion": str(commit.id)})
+    # A bare 200 makes Collabora log "Invalid or missing JSON in WOPI::PutFile
+    # HTTP_OK response"; the spec wants LastModifiedTime so the client can tell
+    # its own write apart from someone else's.
+    saved_at = commit.created_at if commit.created_at.tzinfo else commit.created_at.replace(
+        tzinfo=UTC
+    )
+    return JSONResponse(
+        {"LastModifiedTime": saved_at.isoformat()},
+        headers={"X-WOPI-ItemVersion": str(commit.id)},
+    )
 
 
 @router.post("/files/{file_id}")

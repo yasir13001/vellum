@@ -307,6 +307,21 @@ SERVER_HOST=192.168.1.50 COLLAB_SECRET_KEY=$(python -c "import secrets;print(sec
   docker compose up -d
 ```
 
+### If the editor hangs on "Connecting… 0%"
+
+Collabora builds a jail per open document, by default using bind mounts, which need
+`CAP_SYS_ADMIN`. Without it `coolmount` fails and the editor hangs forever — **having
+never contacted the WOPI host**, so nothing in this application's logs explains it.
+Worse, the *first* document usually works, because a jail is pre-warmed at startup;
+every one after it hangs.
+
+The compose file therefore passes `--o:mount_jail_tree=false`, which copies the jail
+tree instead. Slightly slower to open a document, no elevated capability required. To
+trade that back for speed, drop the flag and add `SYS_ADMIN` to `cap_add` — but note
+`CAP_SYS_ADMIN` is close to root on the host.
+
+Confirm with `docker logs collabora | grep coolmount`.
+
 ### Design notes
 
 - **WOPI tokens are not session tokens.** They travel in query strings and are handed

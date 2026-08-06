@@ -276,6 +276,61 @@ async def test_repeated_identical_saves_do_not_pile_up_commits(
     assert len(history) == 2
 
 
+async def test_put_file_returns_the_json_body_the_spec_requires(
+    client: AsyncClient, admin: dict
+) -> None:
+    """A bare 200 makes Collabora log 'Invalid or missing JSON in PutFile response'."""
+    _, file_id, token = await wopi_setup(client, admin)
+
+    response = await client.post(
+        f"/wopi/files/{file_id}/contents?access_token={token}",
+        content=make_docx(["Saved with a body."]),
+    )
+
+    assert response.status_code == 200
+    assert "LastModifiedTime" in response.json()
+    assert response.headers["X-WOPI-ItemVersion"]
+
+
+async def test_post_message_origin_is_the_browser_origin_not_the_callback_url(
+    client: AsyncClient, admin: dict, monkeypatch
+) -> None:
+    """These are different addresses by design.
+
+    ``wopi_host_url`` is how Collabora reaches this server; the browser may be on
+    a completely different origin (an IP vs a .local name). Returning the wrong
+    one silently blocks every message between the host page and the editor.
+    """
+    from app.config import settings as app_settings
+
+    monkeypatch.setattr(app_settings, "wopi_host_url", "http://host.docker.internal:8000")
+
+    repository_id, file_id_str, _ = await wopi_setup(client, admin)
+    file_id = WopiFileId(repository_id=uuid.UUID(repository_id), branch="main")
+    token, _ = create_access_token(
+        user_id=uuid.UUID(admin["user"]["id"]),
+        file_id=file_id,
+        origin="http://192.168.1.50:8000",
+    )
+
+    body = (await client.get(f"/wopi/files/{file_id_str}?access_token={token}")).json()
+
+    assert body["PostMessageOrigin"] == "http://192.168.1.50:8000"
+
+
+async def test_post_message_origin_falls_back_when_the_token_has_none(
+    client: AsyncClient, admin: dict, monkeypatch
+) -> None:
+    from app.config import settings as app_settings
+
+    monkeypatch.setattr(app_settings, "wopi_host_url", "http://fallback:8000")
+    _, file_id, token = await wopi_setup(client, admin)
+
+    body = (await client.get(f"/wopi/files/{file_id}?access_token={token}")).json()
+
+    assert body["PostMessageOrigin"] == "http://fallback:8000"
+
+
 async def test_empty_saves_are_refused(client: AsyncClient, admin: dict) -> None:
     _, file_id, token = await wopi_setup(client, admin)
 

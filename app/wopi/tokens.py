@@ -65,6 +65,9 @@ class WopiClaims:
     file_id: WopiFileId
     can_write: bool
     expires_at: datetime
+    # The origin the browser loaded the editor page from, echoed back to
+    # Collabora as PostMessageOrigin. See create_access_token.
+    origin: str | None = None
 
 
 def create_access_token(
@@ -72,8 +75,17 @@ def create_access_token(
     user_id: uuid.UUID,
     file_id: WopiFileId,
     can_write: bool = True,
+    origin: str | None = None,
     cfg: Settings | None = None,
 ) -> tuple[str, datetime]:
+    """Mint a token for one user editing one branch of one document.
+
+    ``origin`` is the scheme://host:port the *browser* is using. It is carried in
+    the token because CheckFileInfo is called by Collabora, whose request headers
+    say nothing about how the user reached this server — and on a LAN the same
+    server is reached as an IP, a hostname and a .local name, each of which is a
+    different origin to the browser's postMessage check.
+    """
     cfg = cfg or settings
     expires_at = datetime.now(UTC) + timedelta(minutes=cfg.wopi_token_ttl_minutes)
     payload = {
@@ -81,6 +93,7 @@ def create_access_token(
         "sub": str(user_id),
         "fid": file_id.encode(),
         "wr": can_write,
+        "org": origin,
         "iat": int(datetime.now(UTC).timestamp()),
         "exp": int(expires_at.timestamp()),
         "jti": uuid.uuid4().hex,
@@ -119,4 +132,5 @@ def decode_access_token(
         file_id=expected_file_id,
         can_write=bool(payload.get("wr", False)),
         expires_at=datetime.fromtimestamp(payload["exp"], tz=UTC),
+        origin=payload.get("org"),
     )

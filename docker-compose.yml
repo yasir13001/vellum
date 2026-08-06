@@ -52,11 +52,24 @@ services:
     ports:
       - "9980:9980"
     environment:
-      # Which hosts Collabora will accept WOPI requests from. Escaped regex.
+      # Which hosts Collabora will accept WOPI requests from.
       aliasgroup1: http://app:8000
+      #
+      # mount_jail_tree=false is NOT optional here. Collabora builds a jail per
+      # open document, and by default does it with bind mounts, which need
+      # CAP_SYS_ADMIN. Without that capability `coolmount` fails and the editor
+      # hangs on "Connecting… 0%" forever — having never contacted the WOPI host,
+      # so nothing in this application's logs explains it. The first document may
+      # appear to work, because a jail is pre-warmed at startup; every one after
+      # it hangs. Copying the jail tree instead is slightly slower to open a
+      # document and needs no elevated capability.
+      #
+      # To trade that back for speed, drop this flag and add SYS_ADMIN to
+      # cap_add below — but note CAP_SYS_ADMIN is close to root on the host.
+      #
       # TLS is terminated at the LAN boundary, if at all; inside the network the
       # traffic is plain HTTP, so Collabora's own TLS is switched off.
-      extra_params: --o:ssl.enable=false --o:ssl.termination=false
+      extra_params: --o:ssl.enable=false --o:ssl.termination=false --o:mount_jail_tree=false
       DONT_GEN_SSL_CERT: "true"
     cap_add:
       - MKNOD
