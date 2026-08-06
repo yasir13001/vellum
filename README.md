@@ -17,14 +17,10 @@ part that is actually novel — the versioning, merge workflow, and access contr
 | M3 | Structural `.docx` diff engine | ✅ done |
 | M4 | Three-way merge + conflict resolution | ✅ done |
 | M5 | Web UI (Jinja2 + HTMX + Alpine.js) | ✅ done |
-| M6 | Collabora CODE integration via a WOPI host | ✅ done¹ |
+| M6 | Collabora CODE integration via a WOPI host | ✅ done |
 | M7 | `.xlsx`, `.pdf`, `.pptx` handlers | ⏳ next |
 | M8 | mDNS LAN discovery + WebSocket presence | ⏳ |
 | M9 | Deployment scripts, backups, cross-platform pass | ⏳ |
-
-¹ The WOPI protocol is fully implemented and tested, including a replay of the exact
-call sequence Collabora makes. It has **not yet been run against a real Collabora
-container** — see [In-browser editing](#in-browser-editing-m6).
 
 ## Stack
 
@@ -330,16 +326,33 @@ SERVER_HOST=192.168.1.50 COLLAB_SECRET_KEY=$(python -c "import secrets;print(sec
 
 ### Verification status
 
-The protocol is covered by 38 tests, including a replay of the full sequence Collabora
-performs (CheckFileInfo → GetFile → Lock → PutFile → CheckFileInfo → Unlock) and a test
-asserting the token the editor page embeds actually authenticates against the WOPI
-endpoint. A stub editor in a separate process completed the handshake over real HTTP,
-driven by a real browser.
+Covered by 38 tests, including a replay of the full sequence Collabora performs and a
+test asserting the token the editor page embeds authenticates against the WOPI endpoint.
 
-**Not yet verified against a real Collabora container** — Docker Desktop would not start
-on the development machine. What remains unproven is Collabora's own behaviour against
-this host: its exact discovery XML, and whether it accepts every CheckFileInfo field as
-returned. Run `docker compose up` and open a document to close that gap.
+**Verified against a real Collabora CODE container** (26.04.2.4):
+
+- our discovery parser reads Collabora's actual XML — 95 file types, `docx` → `edit`
+- the editor loads and renders the document from our `GetFile`, with its full ribbon
+- a save driven through Collabora's `postMessage` API **arrived at `PutFile` and became a
+  commit**, authored by the signed-in user
+
+That last step is the claim the whole module rests on, and it now holds end to end.
+
+### What real Collabora taught us
+
+LibreOffice **rewrites the entire OOXML package on save**. The bytes come back completely
+different — different compression, different part ordering — so the content hash changes
+and a commit is created even when nobody typed anything.
+
+The structural diff handles this exactly as intended: it reported **"no content changes",
+8 blocks unchanged**. A byte-level diff would have shown the whole document as rewritten,
+which is precisely why §3.3 of the brief calls for structural diffing.
+
+Such a commit is deliberately **kept, not discarded**. The block model does not capture
+everything a document can contain — headers, footers, margins, images, embedded objects —
+so an empty structural diff does not prove nothing changed. Dropping the save to keep
+history tidy could silently lose real work, which is the one failure this system exists
+to prevent. History labels it `no content changes` instead.
 
 ### The conflict screen
 
