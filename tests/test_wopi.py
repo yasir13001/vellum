@@ -156,6 +156,46 @@ def test_editor_src_drops_collaboras_placeholder_query() -> None:
     assert "WOPISrc=http%3A%2F%2Fhost%3A8000%2Fwopi%2Ffiles%2FXYZ" in built
 
 
+def test_editor_src_is_rewritten_to_the_browser_facing_host() -> None:
+    """The reported "refused to connect" bug.
+
+    Collabora builds `urlsrc` from the Host header of the discovery request, and
+    discovery is fetched over the internal address — under Docker that is a
+    service name the browser cannot resolve. Only the path belongs to Collabora;
+    the origin must be the one a browser can reach.
+    """
+    from_internal_discovery = "http://collabora:9980/browser/2229109277/cool.html?"
+
+    built = discovery.build_editor_src(
+        from_internal_discovery,
+        wopi_src="http://192.168.1.50:8000/wopi/files/XYZ",
+        public_base="http://192.168.1.50:9980",
+    )
+
+    assert built.startswith("http://192.168.1.50:9980/browser/2229109277/cool.html?")
+    assert "collabora:9980" not in built, "the internal service name must not reach the browser"
+
+
+def test_editor_src_preserves_the_build_path_and_scheme_when_rewriting() -> None:
+    built = discovery.build_editor_src(
+        "http://collabora:9980/browser/deadbeef/cool.html?",
+        wopi_src="https://docs.office.local/wopi/files/XYZ",
+        public_base="https://docs.office.local:9980/",
+    )
+
+    assert built.startswith("https://docs.office.local:9980/browser/deadbeef/cool.html?")
+
+
+def test_editor_src_without_a_public_base_is_left_alone() -> None:
+    """Single-host setups where internal and public are the same address."""
+    built = discovery.build_editor_src(
+        "http://127.0.0.1:9980/browser/abc/cool.html?",
+        wopi_src="http://127.0.0.1:8000/wopi/files/XYZ",
+    )
+
+    assert built.startswith("http://127.0.0.1:9980/browser/abc/cool.html?")
+
+
 # ------------------------------------------------------------------ protocol
 
 
@@ -619,7 +659,12 @@ async def test_the_editor_page_embeds_a_token_that_actually_works(
 
     from app.config import settings as app_settings
 
-    monkeypatch.setattr(app_settings, "collabora_public_url", "http://collabora:9980")
+    # Deliberately three different addresses, as a real Docker deployment has:
+    # the browser reaches Collabora on the LAN IP, this server reaches it by
+    # service name (what DISCOVERY_XML returns), and Collabora reaches us by yet
+    # another. Setting them all the same hid a real bug.
+    monkeypatch.setattr(app_settings, "collabora_public_url", "http://192.168.1.50:9980")
+    monkeypatch.setattr(app_settings, "collabora_internal_url", "http://collabora:9980")
     monkeypatch.setattr(app_settings, "wopi_host_url", "http://host.docker.internal:8000")
 
     async def fake_actions(*_args, **_kwargs):
@@ -634,7 +679,9 @@ async def test_the_editor_page_embeds_a_token_that_actually_works(
 
     assert page.status_code == 200
     assert "not configured" not in page.text
-    assert "collabora/browser/abc/cool.html" in page.text
+    # The iframe must point at the browser-reachable host, never the internal one.
+    assert "http://192.168.1.50:9980/browser/abc/cool.html" in page.text
+    assert "http://collabora/browser" not in page.text
     assert "WOPISrc=http%3A%2F%2Fhost.docker.internal%3A8000%2Fwopi%2Ffiles%2F" in page.text
 
     # The token is POSTed, never placed in the URL, so it stays out of history,

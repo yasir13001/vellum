@@ -307,20 +307,30 @@ SERVER_HOST=192.168.1.50 COLLAB_SECRET_KEY=$(python -c "import secrets;print(sec
   docker compose up -d
 ```
 
-### If the editor hangs on "Connecting… 0%"
+### Troubleshooting the editor
 
-Collabora builds a jail per open document, by default using bind mounts, which need
-`CAP_SYS_ADMIN`. Without it `coolmount` fails and the editor hangs forever — **having
-never contacted the WOPI host**, so nothing in this application's logs explains it.
-Worse, the *first* document usually works, because a jail is pre-warmed at startup;
-every one after it hangs.
+**"127.0.0.1 refused to connect" / the iframe cannot load.** Collabora builds its
+`urlsrc` from the `Host` header of the *discovery* request, and this server fetches
+discovery over `COLLAB_COLLABORA_INTERNAL_URL` — under Docker, a service name no browser
+can resolve. The editor URL is therefore rewritten to `COLLAB_COLLABORA_PUBLIC_URL`
+before it reaches the page. If you see an internal name in the iframe URL, that setting
+is wrong or missing. It must be an address **the user's browser** can reach: not
+`localhost` or `127.0.0.1` unless the browser is on the server itself.
 
-The compose file therefore passes `--o:mount_jail_tree=false`, which copies the jail
-tree instead. Slightly slower to open a document, no elevated capability required. To
-trade that back for speed, drop the flag and add `SYS_ADMIN` to `cap_add` — but note
-`CAP_SYS_ADMIN` is close to root on the host.
+**Editor hangs on "Connecting… 0%".** Collabora needs `CAP_SYS_ADMIN` to bind-mount a
+jail per open document. Without it `coolmount` fails and the editor hangs forever —
+**having never contacted the WOPI host**, so nothing in this application's logs explains
+it. The first document often works because a jail is pre-warmed at startup, which makes
+the failure look intermittent. Check with:
 
-Confirm with `docker logs collabora | grep coolmount`.
+```bash
+docker logs collabora | grep coolmount   # expect no output
+```
+
+The documented alternative `--o:mount_jail_tree=false` copies the jail tree instead and
+needs no capability, but measured on Docker Desktop/WSL2 it took **over 75 seconds per
+document** before ForKit was killed as unresponsive. It is not a usable default; the
+compose file grants `SYS_ADMIN`.
 
 ### Design notes
 

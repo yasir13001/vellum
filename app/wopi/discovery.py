@@ -14,7 +14,7 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse, urlunparse
 from xml.etree import ElementTree
 
 import httpx
@@ -120,14 +120,35 @@ async def editor_url_for(file_type: FileType, cfg: Settings | None = None) -> st
     return action.urlsrc
 
 
-def build_editor_src(urlsrc: str, *, wopi_src: str, extra: dict[str, str] | None = None) -> str:
+def build_editor_src(
+    urlsrc: str,
+    *,
+    wopi_src: str,
+    public_base: str | None = None,
+    extra: dict[str, str] | None = None,
+) -> str:
     """Combine Collabora's urlsrc with the WOPI source and options.
 
-    ``urlsrc`` arrives with a trailing placeholder query (``?<ui=UI_LLCC&...>``)
-    that the host is expected to replace; anything left unsubstituted must be
-    stripped or Collabora rejects the URL.
+    Two corrections are applied to what discovery returns:
+
+    * The trailing placeholder query (``?<ui=UI_LLCC&...>``) is stripped —
+      Collabora rejects the URL if anything is left unsubstituted.
+    * **The host is rewritten to** ``public_base``. Collabora builds ``urlsrc``
+      from the ``Host`` header of the discovery request, and this server fetches
+      discovery over its *internal* address — a Docker service name such as
+      ``http://collabora:9980``. Handed to a browser unchanged, that resolves to
+      nothing and the editor iframe fails with "refused to connect". Only the
+      path is Collabora's to decide; the origin has to be the one the browser
+      can actually reach.
     """
-    base = urlsrc.split("?", 1)[0]
+    parsed = urlparse(urlsrc.split("?", 1)[0])
+    if public_base:
+        public = urlparse(public_base.rstrip("/"))
+        parsed = parsed._replace(
+            scheme=public.scheme or parsed.scheme, netloc=public.netloc or parsed.netloc
+        )
+
+    base = urlunparse(parsed._replace(query="", fragment=""))
     params = {"WOPISrc": wopi_src, **(extra or {})}
     separator = "&" if "?" in base else "?"
     return f"{base}{separator}{urlencode(params)}"

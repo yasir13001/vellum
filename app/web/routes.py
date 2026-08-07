@@ -399,7 +399,9 @@ async def edit_document(
 
     context.update(
         {
-            "editor_src": discovery.build_editor_src(urlsrc, wopi_src=wopi_src),
+            "editor_src": discovery.build_editor_src(
+                urlsrc, wopi_src=wopi_src, public_base=settings.collabora_public_url
+            ),
             "access_token": token,
             # Collabora expects milliseconds since the epoch.
             "access_token_ttl": int(expires_at.timestamp() * 1000),
