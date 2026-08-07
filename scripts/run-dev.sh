@@ -30,8 +30,11 @@ SERVER_HOST="${SERVER_HOST:-127.0.0.1}"
 PYTHON=".venv/bin/python"
 [ -x "$PYTHON" ] || PYTHON="$(command -v python3)"
 
-if [ -z "${COLLAB_SECRET_KEY:-}" ] && ! grep -q '^COLLAB_SECRET_KEY=' .env 2>/dev/null; then
-    echo "COLLAB_SECRET_KEY is not set. Put it in .env or export it." >&2
+# The app reads .env itself, so a key defined there is valid — only complain
+# when there is no key in either place.
+if [ -z "${COLLAB_SECRET_KEY:-}" ] && ! grep -qE '^[[:space:]]*COLLAB_SECRET_KEY[[:space:]]*=[[:space:]]*\S' .env 2>/dev/null; then
+    echo "No COLLAB_SECRET_KEY found in the environment or .env. Generate one with:" >&2
+    echo "  export COLLAB_SECRET_KEY=\$(python3 -c 'import secrets;print(secrets.token_urlsafe(48))')" >&2
     exit 1
 fi
 
@@ -39,7 +42,23 @@ if [ -z "${NO_EDITING:-}" ]; then
     echo "Checking Collabora..."
     docker info >/dev/null 2>&1 || { echo "Docker is not running (or set NO_EDITING=1)." >&2; exit 1; }
 
+    want_alias="http://${SERVER_HOST}:${PORT}"
     status="$(docker ps -a --filter 'name=^collabora$' --format '{{.Status}}')"
+
+    if [ -n "$status" ]; then
+        # Collabora only accepts WOPI requests from hosts named in aliasgroup1,
+        # which is baked in at container creation. Reusing a container built for
+        # a different address silently rejects every request from this server.
+        current_alias="$(docker inspect collabora \
+            --format '{{range .Config.Env}}{{println .}}{{end}}' |
+            sed -n 's/^aliasgroup1=//p')"
+        if [ -n "$current_alias" ] && [ "$current_alias" != "$want_alias" ]; then
+            echo "  existing container trusts '$current_alias' but this server is '$want_alias' — recreating it..."
+            docker rm -f collabora >/dev/null
+            status=""
+        fi
+    fi
+
     if [ -z "$status" ]; then
         echo "  starting the Collabora container..."
         # SYS_ADMIN is required: Collabora bind-mounts a jail per open document,
@@ -48,7 +67,7 @@ if [ -z "${NO_EDITING:-}" ]; then
             -p "${COLLABORA_PORT}:9980" \
             --add-host=host.docker.internal:host-gateway \
             --cap-add MKNOD --cap-add SYS_ADMIN \
-            -e "aliasgroup1=http://${SERVER_HOST}:${PORT}" \
+            -e "aliasgroup1=${want_alias}" \
             -e "extra_params=--o:ssl.enable=false --o:ssl.termination=false" \
             -e "DONT_GEN_SSL_CERT=true" \
             collabora/code:latest >/dev/null

@@ -45,8 +45,20 @@ if (-not (Test-Path $python)) {
     throw "No virtualenv found. Run: python -m venv .venv; .\.venv\Scripts\python.exe -m pip install -e `".[dev]`""
 }
 
-if (-not $env:COLLAB_SECRET_KEY) {
-    throw "COLLAB_SECRET_KEY is not set. Put it in .env, or: `$env:COLLAB_SECRET_KEY = '<48+ random chars>'"
+# Keep this file pure ASCII. Windows PowerShell 5.1 reads .ps1 as the system
+# ANSI codepage unless there is a BOM, so a UTF-8 em dash decodes into a smart
+# quote, which PowerShell accepts as a string delimiter - two of those and the
+# whole script fails to parse with errors pointing at the wrong line.
+#
+# The app reads .env itself, so a key defined there is perfectly valid - only
+# complain when there is no key in either place.
+$hasKeyInEnvFile = (Test-Path ".env") -and
+    ((Get-Content ".env" -ErrorAction SilentlyContinue) -match '^\s*COLLAB_SECRET_KEY\s*=\s*\S')
+if (-not $env:COLLAB_SECRET_KEY -and -not $hasKeyInEnvFile) {
+    Write-Host "No COLLAB_SECRET_KEY found in the environment or .env." -ForegroundColor Yellow
+    Write-Host "Generate one with:" -ForegroundColor Yellow
+    Write-Host "  `$env:COLLAB_SECRET_KEY = python -c `"import secrets;print(secrets.token_urlsafe(48))`"" -ForegroundColor Yellow
+    throw "COLLAB_SECRET_KEY is not set."
 }
 
 if (-not $NoEditing) {
@@ -54,7 +66,22 @@ if (-not $NoEditing) {
     docker info *> $null
     if ($LASTEXITCODE -ne 0) { throw "Docker is not running. Start Docker Desktop, or pass -NoEditing." }
 
+    $wantAlias = "http://${ServerHost}:${Port}"
     $existing = docker ps -a --filter "name=^collabora$" --format "{{.Status}}"
+
+    if ($existing) {
+        # Collabora only accepts WOPI requests from hosts named in aliasgroup1,
+        # which is baked in at container creation. Reusing a container built for
+        # a different address silently rejects every request from this server.
+        $currentAlias = (docker inspect collabora --format '{{range .Config.Env}}{{println .}}{{end}}' |
+            Select-String '^aliasgroup1=') -replace '^aliasgroup1=', ''
+        if ($currentAlias -and $currentAlias.Trim() -ne $wantAlias) {
+            Write-Host "  existing container trusts '$($currentAlias.Trim())' but this server is '$wantAlias' - recreating it..." -ForegroundColor Yellow
+            docker rm -f collabora | Out-Null
+            $existing = $null
+        }
+    }
+
     if (-not $existing) {
         Write-Host "  starting the Collabora container..." -ForegroundColor Cyan
         # SYS_ADMIN is required: Collabora bind-mounts a jail per open document,
@@ -63,7 +90,7 @@ if (-not $NoEditing) {
             -p "${CollaboraPort}:9980" `
             --add-host=host.docker.internal:host-gateway `
             --cap-add MKNOD --cap-add SYS_ADMIN `
-            -e "aliasgroup1=http://${ServerHost}:${Port}" `
+            -e "aliasgroup1=$wantAlias" `
             -e "extra_params=--o:ssl.enable=false --o:ssl.termination=false" `
             -e "DONT_GEN_SSL_CERT=true" `
             collabora/code:latest | Out-Null
