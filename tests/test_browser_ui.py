@@ -46,8 +46,8 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
-@pytest.fixture(scope="module")
-def live_server():
+@contextlib.contextmanager
+def _running_app(extra_env: dict[str, str] | None = None):
     """The real app in its own process, exactly as it runs in production.
 
     A subprocess rather than an in-process ASGI transport: the browser needs a
@@ -66,10 +66,10 @@ def live_server():
         "COLLAB_ARGON2_MEMORY_COST_KIB": "8",
         "COLLAB_ARGON2_PARALLELISM": "1",
     }
-    # Editing is intentionally left unconfigured: these tests are about our own
-    # pages, and the editor page has a documented no-Collabora branch.
-    env.pop("COLLAB_COLLABORA_PUBLIC_URL", None)
-    env.pop("COLLAB_WOPI_HOST_URL", None)
+    for key in ("COLLAB_COLLABORA_PUBLIC_URL", "COLLAB_COLLABORA_INTERNAL_URL",
+                "COLLAB_WOPI_HOST_URL"):
+        env.pop(key, None)
+    env.update(extra_env or {})
 
     process = subprocess.Popen(
         [sys.executable, "-m", "uvicorn", "app.main:app",
@@ -81,24 +81,31 @@ def live_server():
     )
 
     base = f"http://127.0.0.1:{port}"
-    deadline = time.time() + 60
-    while time.time() < deadline:
-        if process.poll() is not None:
-            raise RuntimeError("the test server exited during startup")
-        try:
-            if httpx.get(f"{base}/health", timeout=2).status_code == 200:
-                break
-        except httpx.HTTPError:
-            time.sleep(0.3)
-    else:
+    try:
+        deadline = time.time() + 60
+        while time.time() < deadline:
+            if process.poll() is not None:
+                raise RuntimeError("the test server exited during startup")
+            try:
+                if httpx.get(f"{base}/health", timeout=2).status_code == 200:
+                    break
+            except httpx.HTTPError:
+                time.sleep(0.3)
+        else:
+            raise RuntimeError("the test server never became ready")
+        yield base
+    finally:
         process.terminate()
-        raise RuntimeError("the test server never became ready")
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            process.wait(timeout=10)
 
-    yield base
 
-    process.terminate()
-    with contextlib.suppress(subprocess.TimeoutExpired):
-        process.wait(timeout=10)
+@pytest.fixture(scope="module")
+def live_server():
+    # Editing intentionally unconfigured: most of these tests are about our own
+    # pages, and the editor page has a documented no-Collabora branch.
+    with _running_app() as base:
+        yield base
 
 
 @pytest.fixture(scope="module")
@@ -115,6 +122,72 @@ def session(live_server: str) -> dict:
             "access_token": client.cookies.get("access_token"),
             "refresh_token": client.cookies.get("refresh_token"),
         }
+
+
+DISCOVERY_STUB = """<?xml version="1.0" encoding="utf-8"?>
+<wopi-discovery><net-zone name="external-http"><app name="writer">
+  <action ext="docx" name="edit" urlsrc="http://127.0.0.1:59811/browser/x/cool.html?"/>
+</app></net-zone></wopi-discovery>
+"""
+
+# Chosen to be closed. The point is a *browser-side* failure: the server can read
+# discovery perfectly well, but the editor address is unreachable from the page.
+DEAD_EDITOR = "http://127.0.0.1:59811"
+
+
+@pytest.fixture(scope="module")
+def unreachable_editor():
+    """An app whose Collabora is reachable from the server but not the browser.
+
+    That asymmetry is the real-world fault — a public URL pointing somewhere the
+    user's machine cannot get to — and it cannot be reproduced by simply turning
+    editing off.
+    """
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class DiscoveryHandler(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802 - required by BaseHTTPRequestHandler
+            body = DISCOVERY_STUB.encode()
+            self.send_response(200 if self.path.startswith("/hosting/discovery") else 404)
+            self.send_header("Content-Type", "text/xml")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args):
+            pass
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), DiscoveryHandler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    stub_port = httpd.server_address[1]
+
+    try:
+        with _running_app(
+            {
+                "COLLAB_COLLABORA_INTERNAL_URL": f"http://127.0.0.1:{stub_port}",
+                "COLLAB_COLLABORA_PUBLIC_URL": DEAD_EDITOR,
+                "COLLAB_WOPI_HOST_URL": "http://127.0.0.1:1",
+            }
+        ) as base, httpx.Client(base_url=base, follow_redirects=True, timeout=30) as client:
+            client.post("/register", data=CREDENTIALS)
+            created = client.post(
+                "/repositories",
+                files={"file": ("Seeded.docx", make_docx(["Seeded content."]))},
+                data={"name": "Seeded Report"},
+            )
+            # Cookies ignore port, so this server's session must replace the
+            # other test server's on the same 127.0.0.1 domain.
+            yield {
+                "base": base,
+                "cookies": {
+                    "access_token": client.cookies.get("access_token"),
+                    "refresh_token": client.cookies.get("refresh_token"),
+                },
+                "repository_url": str(created.url),
+            }
+    finally:
+        httpd.shutdown()
 
 
 @pytest.fixture
@@ -191,6 +264,32 @@ async def test_document_page_and_its_screens_are_error_free(
     ):
         await page.goto(f"{live_server}{path}")
         assert page.errors == [], f"{path} raised: {page.errors}"
+
+
+async def test_an_unreachable_editor_is_explained_rather_than_left_broken(
+    page: Browser, unreachable_editor: dict
+) -> None:
+    """A bare "refused to connect" in the iframe tells the user nothing.
+
+    This is the fault reported from real use: the editor address is one the
+    browser cannot reach. The page must say so and name the address.
+    """
+    for name, value in unreachable_editor["cookies"].items():
+        if value:
+            await page.set_cookie(name, value, domain="127.0.0.1")
+
+    await page.goto(unreachable_editor["repository_url"].split("?")[0] + "/edit")
+
+    assert await page.wait_for(
+        "!!document.getElementById('editor-unreachable')"
+        " && !document.getElementById('editor-unreachable').hidden",
+        timeout=20,
+    ), "the page must explain that the editor could not be reached"
+
+    body = await page.evaluate("document.body.innerText")
+    assert "could not be reached from this browser" in body
+    assert DEAD_EDITOR.replace("http://", "") in body, "it must name the address that failed"
+    assert "download" in body.lower(), "the fallback path must still be offered"
 
 
 async def test_the_editor_page_explains_itself_without_collabora(

@@ -302,6 +302,25 @@ resolves to Collabora itself. Use the LAN address or the compose service name.
 Leave these unset and editing is simply off: the editor page says so and points at the
 download/edit/upload path, which always works.
 
+**Collabora is a separate server.** This application embeds it; it does not render
+documents itself. Nothing appears in the editor unless that container is running *and*
+the browser can reach it.
+
+The quickest way to run both, with the three URLs set correctly for you:
+
+```powershell
+.\scripts\run-dev.ps1                      # Windows — auto-detects your LAN address
+.\scripts\run-dev.ps1 -ServerHost 192.168.1.50
+.\scripts\run-dev.ps1 -NoEditing           # skip Collabora entirely
+```
+
+```bash
+./scripts/run-dev.sh                       # Linux/macOS
+SERVER_HOST=192.168.1.50 ./scripts/run-dev.sh
+```
+
+Or the full stack in containers:
+
 ```bash
 SERVER_HOST=192.168.1.50 COLLAB_SECRET_KEY=$(python -c "import secrets;print(secrets.token_urlsafe(48))") \
   docker compose up -d

@@ -27,6 +27,35 @@
       </p>
     </div>
   {% else %}
+    {# Shown only if the editor never reaches this browser. A bare "refused to
+       connect" inside the iframe gives the user nothing to act on, and the
+       cause is always the same class of problem: the editor URL is one this
+       particular browser cannot reach. #}
+    <div id="editor-unreachable" class="flash flash-error" hidden>
+      <strong>The editor could not be reached from this browser.</strong>
+      <p class="small" style="margin:0.35rem 0 0">
+        This page tried to load the editor from
+        <span class="mono">{{ collabora_origin }}</span>, and your browser could not
+        connect to it.
+      </p>
+      <ul class="small" style="margin:0.35rem 0 0">
+        <li>Is the Collabora container running? <span class="mono">docker ps</span></li>
+        <li>
+          If you are viewing this from another computer,
+          <span class="mono">{{ collabora_origin }}</span> points at
+          <em>your</em> machine, not the server. It must be set to an address this
+          browser can reach — the server's LAN address, not
+          <span class="mono">localhost</span>.
+        </li>
+        <li>Administrators: check <span class="mono">COLLAB_COLLABORA_PUBLIC_URL</span>.</li>
+      </ul>
+      <p class="small" style="margin:0.5rem 0 0">
+        You can still
+        <a href="/api/repositories/{{ repository.id }}/content?branch={{ branch.name }}">download</a>
+        the file, edit it locally, and upload it from the document page.
+      </p>
+    </div>
+
     {# Collabora is launched by POSTing the access token into a hidden form
        targeting the iframe: putting the token in the URL would leak it through
        browser history, referrers and server logs. #}
@@ -37,21 +66,43 @@
     <iframe id="collabora-frame" name="collabora-frame" title="Document editor"
             allow="clipboard-read; clipboard-write; fullscreen"></iframe>
     <script>
-      document.getElementById("editor-form").submit();
-
-      // Collabora reports saves over postMessage; surface them so the user can
-      // see that their work has been versioned.
-      window.addEventListener("message", function (event) {
-        if (event.origin !== {{ collabora_origin | tojson }}) return;
-        var message;
-        try { message = JSON.parse(event.data); } catch (e) { return; }
+      (function () {
+        var origin = {{ collabora_origin | tojson }};
+        var frame = document.getElementById("collabora-frame");
+        var warning = document.getElementById("editor-unreachable");
         var status = document.getElementById("save-status");
-        if (message.MessageId === "Document_Modified") {
-          status.textContent = "Unsaved changes";
-        } else if (message.MessageId === "Action_Save_Resp" || message.MessageId === "Document_Saved") {
-          status.textContent = "Saved — committed at " + new Date().toLocaleTimeString();
+
+        function unreachable() {
+          if (warning.hidden) {
+            warning.hidden = false;
+            frame.style.display = "none";
+            status.textContent = "Editor unavailable";
+          }
         }
-      });
+
+        // Probe the editor host directly. `no-cors` gives an opaque response we
+        // cannot read, which is fine — we only need to know whether the browser
+        // can open a connection at all. A rejection here is the same failure the
+        // iframe is about to hit, but it lets us explain it.
+        fetch(origin + "/hosting/discovery", {mode: "no-cors", cache: "no-store"})
+          .catch(unreachable);
+
+        document.getElementById("editor-form").submit();
+
+        // Collabora reports saves over postMessage; surface them so the user can
+        // see that their work has been versioned.
+        window.addEventListener("message", function (event) {
+          if (event.origin !== origin) return;
+          var message;
+          try { message = JSON.parse(event.data); } catch (e) { return; }
+          if (message.MessageId === "Document_Modified") {
+            status.textContent = "Unsaved changes";
+          } else if (message.MessageId === "Action_Save_Resp" ||
+                     message.MessageId === "Document_Saved") {
+            status.textContent = "Saved — committed at " + new Date().toLocaleTimeString();
+          }
+        });
+      })();
     </script>
   {% endif %}
 {% endblock %}
