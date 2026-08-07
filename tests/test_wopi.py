@@ -703,6 +703,35 @@ async def test_the_editor_page_embeds_a_token_that_actually_works(
 # ------------------------------------------------------------------- status
 
 
+@pytest.mark.parametrize(
+    "wopi_host", ["http://127.0.0.1:8000", "http://localhost:8000", "http://0.0.0.0:8000"]
+)
+def test_a_loopback_callback_address_is_flagged(monkeypatch, wopi_host: str) -> None:
+    """Collabora reports this as "Unauthorized WOPI host", which explains nothing."""
+    from app.config import settings as app_settings
+    from app.wopi.routes import configuration_warnings
+
+    monkeypatch.setattr(app_settings, "wopi_host_url", wopi_host)
+
+    warnings = configuration_warnings()
+
+    assert len(warnings) == 1
+    assert "Unauthorized WOPI host" in warnings[0]
+    assert "host.docker.internal" in warnings[0]
+
+
+@pytest.mark.parametrize(
+    "wopi_host", ["http://host.docker.internal:8000", "http://192.168.1.50:8000"]
+)
+def test_a_routable_callback_address_is_not_flagged(monkeypatch, wopi_host: str) -> None:
+    from app.config import settings as app_settings
+    from app.wopi.routes import configuration_warnings
+
+    monkeypatch.setattr(app_settings, "wopi_host_url", wopi_host)
+
+    assert configuration_warnings() == []
+
+
 async def test_status_explains_when_editing_is_not_configured(
     client: AsyncClient,
 ) -> None:

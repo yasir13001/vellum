@@ -42,7 +42,17 @@ if [ -z "${NO_EDITING:-}" ]; then
     echo "Checking Collabora..."
     docker info >/dev/null 2>&1 || { echo "Docker is not running (or set NO_EDITING=1)." >&2; exit 1; }
 
-    want_alias="http://${SERVER_HOST}:${PORT}"
+    # Collabora runs in a container, where 127.0.0.1 is the container itself.
+    # The callback address must be one the CONTAINER can route to, which is a
+    # different question from the address the browser uses. When serving on
+    # loopback we hand Collabora the Docker host alias instead.
+    case "$SERVER_HOST" in
+        127.0.0.1|localhost|::1) WOPI_HOST_NAME="host.docker.internal" ;;
+        *)                       WOPI_HOST_NAME="$SERVER_HOST" ;;
+    esac
+    # Collabora only accepts WOPI requests from hosts named here, so this must
+    # match COLLAB_WOPI_HOST_URL exactly.
+    want_alias="http://${WOPI_HOST_NAME}:${PORT}"
     status="$(docker ps -a --filter 'name=^collabora$' --format '{{.Status}}')"
 
     if [ -n "$status" ]; then
@@ -97,13 +107,17 @@ if [ -z "${NO_EDITING:-}" ]; then
     # Neither may be localhost unless everything runs on this one machine.
     export COLLAB_COLLABORA_PUBLIC_URL="http://${SERVER_HOST}:${COLLABORA_PORT}"
     export COLLAB_COLLABORA_INTERNAL_URL="http://127.0.0.1:${COLLABORA_PORT}"
-    export COLLAB_WOPI_HOST_URL="http://${SERVER_HOST}:${PORT}"
+    export COLLAB_WOPI_HOST_URL="$want_alias"
 else
     echo "Editing disabled: the editor page will say so."
 fi
 
 echo
 echo "  Open:  http://${SERVER_HOST}:${PORT}"
+if [ -z "${NO_EDITING:-}" ]; then
+    echo "  Editor at http://${SERVER_HOST}:${COLLABORA_PORT} (must be reachable from your browser)"
+    echo "  Collabora calls back to ${want_alias} (must be reachable from the container)"
+fi
 echo
 # 0.0.0.0 so other machines on the LAN can reach it.
 exec "$PYTHON" -m uvicorn app.main:app --host 0.0.0.0 --port "$PORT"

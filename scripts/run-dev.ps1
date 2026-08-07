@@ -66,7 +66,20 @@ if (-not $NoEditing) {
     docker info *> $null
     if ($LASTEXITCODE -ne 0) { throw "Docker is not running. Start Docker Desktop, or pass -NoEditing." }
 
-    $wantAlias = "http://${ServerHost}:${Port}"
+    # Collabora runs in a container, where 127.0.0.1 is the container itself.
+    # The callback address must therefore be one the CONTAINER can route to, and
+    # it is a different question from the address the browser uses. When serving
+    # on loopback we hand Collabora the Docker host alias instead; otherwise the
+    # LAN address works from both sides.
+    $loopback = @("127.0.0.1", "localhost", "::1")
+    if ($loopback -contains $ServerHost) {
+        $WopiHostName = "host.docker.internal"
+    } else {
+        $WopiHostName = $ServerHost
+    }
+    # Collabora only accepts WOPI requests from hosts named here, so this must
+    # match COLLAB_WOPI_HOST_URL exactly.
+    $wantAlias = "http://${WopiHostName}:${Port}"
     $existing = docker ps -a --filter "name=^collabora$" --format "{{.Status}}"
 
     if ($existing) {
@@ -118,7 +131,7 @@ if (-not $NoEditing) {
     # Neither may be localhost unless everything runs on this one machine.
     $env:COLLAB_COLLABORA_PUBLIC_URL = "http://${ServerHost}:${CollaboraPort}"
     $env:COLLAB_COLLABORA_INTERNAL_URL = "http://127.0.0.1:${CollaboraPort}"
-    $env:COLLAB_WOPI_HOST_URL = "http://${ServerHost}:${Port}"
+    $env:COLLAB_WOPI_HOST_URL = $wantAlias
 } else {
     Write-Host "Editing disabled: the editor page will say so." -ForegroundColor Yellow
 }
@@ -127,6 +140,7 @@ Write-Host ""
 Write-Host "  Open:  http://${ServerHost}:${Port}" -ForegroundColor Green
 if (-not $NoEditing) {
     Write-Host "  Editor at http://${ServerHost}:${CollaboraPort} (must be reachable from your browser)" -ForegroundColor DarkGray
+    Write-Host "  Collabora calls back to $wantAlias (must be reachable from the container)" -ForegroundColor DarkGray
 }
 Write-Host ""
 

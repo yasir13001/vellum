@@ -22,6 +22,7 @@ from __future__ import annotations
 import logging
 from datetime import UTC
 from typing import Annotated
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, Header, Query, Request, Response
 from fastapi.responses import JSONResponse
@@ -332,5 +333,28 @@ async def wopi_status():
             "collabora": settings.collabora_public_url,
             "wopi_host": settings.wopi_host_url,
             "editable_types": sorted(actions),
+            "warnings": configuration_warnings(),
         }
     )
+
+
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "[::1]", "0.0.0.0"}
+
+
+def configuration_warnings() -> list[str]:
+    """Misconfigurations that produce confusing errors much later.
+
+    A loopback callback address is the big one: Collabora runs in a container
+    where 127.0.0.1 is the container itself, so it cannot call back and reports
+    "Unauthorized WOPI host" — an error that says nothing about the real cause.
+    """
+    warnings: list[str] = []
+    host = urlparse(settings.wopi_host_url or "").hostname
+    if host in LOOPBACK_HOSTS:
+        warnings.append(
+            f"COLLAB_WOPI_HOST_URL is {settings.wopi_host_url!r}. Collabora calls this "
+            "address from inside its own container, where loopback means the container "
+            "itself, so every save will fail with 'Unauthorized WOPI host'. Use "
+            "host.docker.internal or this machine's LAN address."
+        )
+    return warnings
