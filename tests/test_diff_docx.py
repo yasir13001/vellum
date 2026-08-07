@@ -78,6 +78,58 @@ def test_table_cells_are_extracted_with_addressable_labels() -> None:
     assert model.properties["tables"] == 1
 
 
+def test_a_merged_cell_is_reported_once_not_once_per_column() -> None:
+    """`row.cells` walks the grid, so a merged cell repeats for every column it spans.
+
+    Reported from real use: a quotation table with cells merged across four
+    columns produced four identical "modified" entries for one edit.
+    """
+    document = Document()
+    table = document.add_table(rows=2, cols=5)
+    table.cell(0, 0).text = "Item"
+    table.cell(1, 1).merge(table.cell(1, 4)).text = "Inclusive of all taxes"
+    buffer = io.BytesIO()
+    document.save(buffer)
+
+    model = diffing.extract(buffer.getvalue(), FileType.docx)
+
+    cells = [b for b in model.blocks if b.kind == "table-cell"]
+    assert [b.text for b in cells] == ["Item", "Inclusive of all taxes"]
+    assert cells[1].label == "Table 1, row 2, column 2", "anchored at its first position"
+
+
+def test_editing_a_merged_cell_reports_a_single_change() -> None:
+    def build(note: str) -> bytes:
+        document = Document()
+        table = document.add_table(rows=2, cols=5)
+        table.cell(0, 0).text = "Item"
+        table.cell(1, 1).merge(table.cell(1, 4)).text = note
+        buffer = io.BytesIO()
+        document.save(buffer)
+        return buffer.getvalue()
+
+    result = diffing.diff_documents(
+        build("Inclusive of tax"), build("Excluding tax"), FileType.docx
+    )
+
+    assert result.total_changes == 1, [c.label for c in result.changes]
+    assert result.changes[0].label == "Table 1, row 2, column 2"
+
+
+def test_a_vertically_merged_cell_is_also_reported_once() -> None:
+    document = Document()
+    table = document.add_table(rows=3, cols=2)
+    table.cell(0, 0).merge(table.cell(2, 0)).text = "Spans every row"
+    table.cell(0, 1).text = "One"
+    buffer = io.BytesIO()
+    document.save(buffer)
+
+    model = diffing.extract(buffer.getvalue(), FileType.docx)
+
+    spanning = [b for b in model.blocks if b.text == "Spans every row"]
+    assert len(spanning) == 1
+
+
 def test_unparseable_content_raises_a_clear_error() -> None:
     with pytest.raises(diffing.DocumentParseError):
         diffing.extract(b"this is not a docx", FileType.docx)
@@ -182,6 +234,60 @@ def test_reordering_paragraphs_is_reported_as_a_move_not_a_rewrite() -> None:
 
 
 # ------------------------------------------------------------ style and tables
+
+
+def test_an_absent_style_is_the_default_style_not_a_change() -> None:
+    """A paragraph with no explicit style *is* Normal.
+
+    Reported from real use: an editor round-trip wrote explicit styles into a
+    Word document that had none, and every untouched paragraph came back as
+    "modified — style: none -> Normal", burying the one real edit.
+    """
+    from app.diffing.docx import DEFAULT_PARAGRAPH_STYLE, _paragraph_block
+
+    document = Document()
+    document.add_paragraph("TAKAI EXPERTS SERVICES")
+
+    block = _paragraph_block(document.paragraphs[0], key="p1", label="Paragraph 1")
+
+    assert block.attributes["style"] == DEFAULT_PARAGRAPH_STYLE, (
+        "the default style must be recorded explicitly, so it cannot differ from itself"
+    )
+
+
+def test_a_paragraph_whose_style_cannot_be_resolved_falls_back_to_the_default(
+    monkeypatch,
+) -> None:
+    """Word files reference styles missing from styles.xml; that is not an edit."""
+    from app.diffing import docx as docx_module
+
+    document = Document()
+    document.add_paragraph("Body text.")
+    monkeypatch.setattr(docx_module, "_style_name", lambda _paragraph: None)
+
+    block = docx_module._paragraph_block(
+        document.paragraphs[0], key="p1", label="Paragraph 1"
+    )
+
+    assert block.attributes["style"] == docx_module.DEFAULT_PARAGRAPH_STYLE
+    assert block.kind == "paragraph"
+
+
+def test_unstyled_and_explicitly_normal_paragraphs_do_not_differ() -> None:
+    unstyled = Document()
+    unstyled.add_paragraph("Signature")
+    first = io.BytesIO()
+    unstyled.save(first)
+
+    explicit = Document()
+    paragraph = explicit.add_paragraph("Signature")
+    paragraph.style = explicit.styles["Normal"]
+    second = io.BytesIO()
+    explicit.save(second)
+
+    result = diffing.diff_documents(first.getvalue(), second.getvalue(), FileType.docx)
+
+    assert result.is_empty, [c.attribute_changes for c in result.changes]
 
 
 def test_restyling_a_paragraph_is_a_change_even_with_identical_text() -> None:
