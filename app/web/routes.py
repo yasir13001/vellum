@@ -388,6 +388,10 @@ async def edit_document(
         context["error"] = str(exc)
         return render(request, "repos/edit.html", context)
 
+    # Follow whichever loopback spelling the user typed, so the page and the
+    # editor iframe are never on two different hostnames.
+    collabora_base = _matching_loopback_base(settings.collabora_public_url, request)
+
     file_id = WopiFileId(repository_id=repository.id, branch=current.name)
     # The origin this particular browser is using — an IP for one colleague, a
     # .local name for another. It rides in the token so CheckFileInfo can hand it
@@ -401,12 +405,14 @@ async def edit_document(
     context.update(
         {
             "editor_src": discovery.build_editor_src(
-                urlsrc, wopi_src=wopi_src, public_base=settings.collabora_public_url
+                urlsrc, wopi_src=wopi_src, public_base=collabora_base
             ),
             "access_token": token,
             # Collabora expects milliseconds since the epoch.
             "access_token_ttl": int(expires_at.timestamp() * 1000),
-            "collabora_origin": _origin(settings.collabora_public_url),
+            # Must be the iframe's real origin: the page compares it against
+            # every postMessage it receives.
+            "collabora_origin": _origin(collabora_base),
         }
     )
     return render(request, "repos/edit.html", context)
@@ -415,6 +421,34 @@ async def edit_document(
 def _origin(url: str) -> str:
     parsed = urlparse(url)
     return f"{parsed.scheme}://{parsed.netloc}"
+
+
+# All of these mean "this machine", but a browser treats them as different hosts.
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "[::1]"}
+
+
+def _matching_loopback_base(configured: str, request: Request) -> str:
+    """Serve the editor from the same loopback name the user typed.
+
+    Opening the app at ``http://localhost:8000`` while the editor iframe points
+    at ``http://127.0.0.1:9980`` puts the two on different hosts as far as the
+    browser is concerned, and the iframe can be refused outright — reported as a
+    bare "127.0.0.1 refused to connect" with nothing to act on.
+
+    Only loopback spellings are swapped for one another. A configured LAN
+    address is deliberate and left alone.
+    """
+    parsed = urlparse(configured or "")
+    configured_host = (parsed.hostname or "").lower()
+    if configured_host not in LOOPBACK_HOSTS:
+        return configured
+
+    request_host = (urlparse(str(request.base_url)).hostname or "").lower()
+    if request_host not in LOOPBACK_HOSTS or request_host == configured_host:
+        return configured
+
+    port = f":{parsed.port}" if parsed.port else ""
+    return f"{parsed.scheme}://{request_host}{port}"
 
 
 @router.post("/repositories/{repository_id}/editor-message")

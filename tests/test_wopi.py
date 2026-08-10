@@ -843,6 +843,36 @@ async def test_the_editor_page_embeds_a_token_that_actually_works(
 # ------------------------------------------------------------------- status
 
 
+class _FakeRequest:
+    def __init__(self, base_url: str) -> None:
+        self.base_url = base_url
+
+
+@pytest.mark.parametrize(
+    ("configured", "browser_at", "expected"),
+    [
+        # The reported fault: opening the app at localhost while the editor was
+        # pinned to 127.0.0.1 put the two on different hosts.
+        ("http://127.0.0.1:9980", "http://localhost:8000/", "http://localhost:9980"),
+        ("http://localhost:9980", "http://127.0.0.1:8000/", "http://127.0.0.1:9980"),
+        # Same spelling already: nothing to do.
+        ("http://127.0.0.1:9980", "http://127.0.0.1:8000/", "http://127.0.0.1:9980"),
+        # A configured LAN address is deliberate and must survive untouched.
+        ("http://192.168.1.50:9980", "http://localhost:8000/", "http://192.168.1.50:9980"),
+        ("http://192.168.1.50:9980", "http://192.168.1.50:8000/", "http://192.168.1.50:9980"),
+        # Reached over the LAN but configured for loopback: still wrong, but not
+        # something this rule can repair, so it must not invent an answer.
+        ("http://127.0.0.1:9980", "http://192.168.1.50:8000/", "http://127.0.0.1:9980"),
+    ],
+)
+def test_the_editor_follows_the_loopback_name_the_user_typed(
+    configured: str, browser_at: str, expected: str
+) -> None:
+    from app.web.routes import _matching_loopback_base
+
+    assert _matching_loopback_base(configured, _FakeRequest(browser_at)) == expected
+
+
 @pytest.mark.parametrize(
     "wopi_host", ["http://127.0.0.1:8000", "http://localhost:8000", "http://0.0.0.0:8000"]
 )
