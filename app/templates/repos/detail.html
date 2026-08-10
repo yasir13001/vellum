@@ -146,6 +146,25 @@
       <span class="small muted">{{ commits | length }} commit{{ '' if commits | length == 1 else 's' }}</span>
     </div>
 
+    {# Reverting by typed id, for when the version you want is not on screen.
+       An abbreviated id is accepted because that is what the log displays. #}
+    <form class="revert-form" method="post"
+          action="/repositories/{{ repository.id }}/revert">
+      <input type="hidden" name="branch" value="{{ branch.name }}" />
+      <label class="sr-only" for="revert-commit">Commit id to revert to</label>
+      <input id="revert-commit" name="commit" type="text" required
+             placeholder="Commit id, e.g. {{ commits[0].id | short_id if commits else '1a2b3c4d' }}"
+             pattern="[0-9a-fA-F-]{4,36}" autocomplete="off" />
+      <label class="sr-only" for="revert-message">Message</label>
+      <input id="revert-message" name="message" type="text"
+             placeholder="Message (optional)" autocomplete="off" />
+      <button class="btn btn-sm" type="submit">Revert to it</button>
+    </form>
+    <p class="small muted" style="margin:0 0 1rem">
+      Reverting puts that version back as a new commit. Nothing is erased — the
+      versions you revert away from stay in the log.
+    </p>
+
     <ul class="list">
       {% for commit in commits %}
         <li class="commit">
@@ -167,6 +186,15 @@
           <div class="row">
             {% with diff = commit.diff_json %}{% include "partials/diffstat.html" %}{% endwith %}
             <a class="btn btn-sm" href="/api/repositories/{{ repository.id }}/commits/{{ commit.id }}/content">Download</a>
+            {% if not loop.first %}
+              <form method="post" action="/repositories/{{ repository.id }}/revert"
+                    onsubmit="return confirm('Put the contents of {{ commit.id | short_id }} back as a new commit?');">
+                <input type="hidden" name="branch" value="{{ branch.name }}" />
+                <input type="hidden" name="commit" value="{{ commit.id }}" />
+                <button class="btn btn-sm" type="submit"
+                        title="Restore this version as a new commit">Revert to this</button>
+              </form>
+            {% endif %}
           </div>
         </li>
       {% endfor %}
