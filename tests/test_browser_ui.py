@@ -292,6 +292,23 @@ async def test_an_unreachable_editor_is_explained_rather_than_left_broken(
     assert "download" in body.lower(), "the fallback path must still be offered"
 
 
+async def test_the_editor_offers_a_commit_message_field(
+    page: Browser, unreachable_editor: dict
+) -> None:
+    """Saves from the editor should be describable, like any other commit."""
+    for name, value in unreachable_editor["cookies"].items():
+        if value:
+            await page.set_cookie(name, value, domain="127.0.0.1")
+
+    await page.goto(unreachable_editor["repository_url"].split("?")[0] + "/edit")
+
+    assert await page.evaluate("!!document.getElementById('commit-message')")
+    assert await page.evaluate("!!document.getElementById('save-button')")
+    assert await page.evaluate(
+        "document.getElementById('commit-message').getAttribute('placeholder')"
+    ) == "What did you change?"
+
+
 async def test_the_editor_page_explains_itself_without_collabora(
     page: Browser, live_server: str, session: dict
 ) -> None:

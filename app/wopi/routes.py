@@ -33,6 +33,7 @@ from app.models.repository import Repository
 from app.models.user import User, UserStatus
 from app.services import locks as lock_service
 from app.services import repositories as repo_service
+from app.services import save_messages
 from app.storage import get_blob_store
 from app.storage.filetypes import mime_type_for
 from app.wopi.tokens import (
@@ -202,6 +203,15 @@ async def put_file(
     if not data:
         return Response(status_code=400)
 
+    # A message the user typed in the editor before saving, if any. Autosaves
+    # have none and fall back to a generic description.
+    typed = await save_messages.consume_message(
+        session,
+        repository_id=resolved.repository.id,
+        branch=resolved.branch.name,
+        user_id=resolved.user.id,
+    )
+
     try:
         commit, created = await repo_service.commit_to_branch(
             session,
@@ -209,7 +219,7 @@ async def put_file(
             branch=resolved.branch,
             data=data,
             author=resolved.user,
-            message=f"Edited in Collabora by {resolved.user.username}",
+            message=typed or f"Edited in Collabora by {resolved.user.username}",
         )
     except repo_service.RepositoryError as exc:
         await session.rollback()

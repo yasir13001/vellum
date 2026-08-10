@@ -13,7 +13,7 @@ from typing import Annotated
 from urllib.parse import quote, urlparse
 
 from fastapi import APIRouter, File, Form, Request, UploadFile
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from sqlalchemy import select
 
 from app.api.deps import DbSession
@@ -23,6 +23,7 @@ from app.models.user import User, UserRole, UserStatus
 from app.services import auth as auth_service
 from app.services import merges as merge_service
 from app.services import repositories as repo_service
+from app.services import save_messages
 from app.web.deps import WebAdmin, WebUser
 from app.web.templates import render
 from app.wopi import discovery
@@ -414,6 +415,37 @@ async def edit_document(
 def _origin(url: str) -> str:
     parsed = urlparse(url)
     return f"{parsed.scheme}://{parsed.netloc}"
+
+
+@router.post("/repositories/{repository_id}/editor-message")
+async def set_editor_message(
+    repository_id: uuid.UUID,
+    user: WebUser,
+    session: DbSession,
+    branch: Annotated[str, Form()],
+    message: Annotated[str, Form()] = "",
+):
+    """Park a commit message for the editor's next save.
+
+    Called by the editor page immediately before it asks Collabora to save.
+    WOPI has no field for a message, so it has to travel separately.
+    """
+    try:
+        repository = await repo_service.get_repository(session, repository_id)
+        await repo_service.get_branch(session, repository_id, branch)
+    except repo_service.RepositoryError as exc:
+        return JSONResponse({"ok": False, "detail": exc.message}, status_code=exc.status_code)
+
+    await save_messages.set_message(
+        session,
+        repository_id=repository.id,
+        branch=branch,
+        user_id=user.id,
+        message=message,
+    )
+    await session.commit()
+    stored = message.strip()[: save_messages.MAX_MESSAGE_LENGTH]
+    return JSONResponse({"ok": True, "message": stored})
 
 
 # ------------------------------------------------------------------- merges

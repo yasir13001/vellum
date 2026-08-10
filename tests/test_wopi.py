@@ -371,6 +371,146 @@ async def test_post_message_origin_falls_back_when_the_token_has_none(
     assert body["PostMessageOrigin"] == "http://fallback:8000"
 
 
+# ------------------------------------------------- commit messages from the editor
+
+
+async def set_message(client: AsyncClient, admin: dict, repository_id: str, message: str):
+    """Park a message the way the editor page does, using the cookie session."""
+    client.cookies.set("access_token", admin["tokens"]["access_token"])
+    return await client.post(
+        f"/repositories/{repository_id}/editor-message",
+        data={"branch": "main", "message": message},
+    )
+
+
+async def test_a_typed_message_becomes_the_commit_message(
+    client: AsyncClient, admin: dict
+) -> None:
+    """WOPI carries no message field, so it has to travel separately."""
+    repository_id, file_id, token = await wopi_setup(client, admin)
+
+    parked = await set_message(client, admin, repository_id, "Corrected the delivery terms")
+    assert parked.status_code == 200
+
+    await client.post(
+        f"/wopi/files/{file_id}/contents?access_token={token}",
+        content=make_docx(["Original text, revised."]),
+    )
+
+    history = (
+        await client.get(f"/api/repositories/{repository_id}/commits", headers=admin["headers"])
+    ).json()
+    assert history[0]["message"] == "Corrected the delivery terms"
+
+
+async def test_a_message_is_used_once_and_not_reapplied_to_the_next_save(
+    client: AsyncClient, admin: dict
+) -> None:
+    """Autosave must not keep restamping an old description onto new edits."""
+    repository_id, file_id, token = await wopi_setup(client, admin)
+    await set_message(client, admin, repository_id, "Deliberate edit")
+
+    await client.post(
+        f"/wopi/files/{file_id}/contents?access_token={token}",
+        content=make_docx(["First revision."]),
+    )
+    await client.post(
+        f"/wopi/files/{file_id}/contents?access_token={token}",
+        content=make_docx(["Second revision, autosaved."]),
+    )
+
+    history = (
+        await client.get(f"/api/repositories/{repository_id}/commits", headers=admin["headers"])
+    ).json()
+    assert history[1]["message"] == "Deliberate edit"
+    assert "Collabora" in history[0]["message"], "the autosave falls back to the default"
+
+
+async def test_saves_without_a_message_use_the_default(
+    client: AsyncClient, admin: dict
+) -> None:
+    repository_id, file_id, token = await wopi_setup(client, admin)
+
+    await client.post(
+        f"/wopi/files/{file_id}/contents?access_token={token}",
+        content=make_docx(["No message given."]),
+    )
+
+    history = (
+        await client.get(f"/api/repositories/{repository_id}/commits", headers=admin["headers"])
+    ).json()
+    assert history[0]["message"] == f"Edited in Collabora by {admin['user']['username']}"
+
+
+async def test_an_empty_message_clears_a_previously_parked_one(
+    client: AsyncClient, admin: dict
+) -> None:
+    """Clearing the box must not silently reuse what was typed before."""
+    repository_id, file_id, token = await wopi_setup(client, admin)
+    await set_message(client, admin, repository_id, "Typed then cleared")
+    await set_message(client, admin, repository_id, "   ")
+
+    await client.post(
+        f"/wopi/files/{file_id}/contents?access_token={token}",
+        content=make_docx(["Edited anyway."]),
+    )
+
+    history = (
+        await client.get(f"/api/repositories/{repository_id}/commits", headers=admin["headers"])
+    ).json()
+    assert "Collabora" in history[0]["message"]
+
+
+async def test_one_users_message_is_not_taken_by_another(
+    client: AsyncClient, admin: dict, db
+) -> None:
+    """Two people editing the same document must not swap descriptions."""
+    from app.models.user import User, UserRole, UserStatus
+    from app.services import save_messages
+
+    repository_id, file_id, token = await wopi_setup(client, admin)
+
+    colleague = User(
+        username="colleague",
+        email="colleague@office.local",
+        password_hash="x",
+        role=UserRole.user,
+        status=UserStatus.active,
+    )
+    db.add(colleague)
+    await db.flush()
+
+    await save_messages.set_message(
+        db,
+        repository_id=uuid.UUID(repository_id),
+        branch="main",
+        user_id=colleague.id,
+        message="Someone else's message",
+    )
+    await db.commit()
+
+    await client.post(
+        f"/wopi/files/{file_id}/contents?access_token={token}",
+        content=make_docx(["My own edit."]),
+    )
+
+    history = (
+        await client.get(f"/api/repositories/{repository_id}/commits", headers=admin["headers"])
+    ).json()
+    assert "Collabora" in history[0]["message"], "the other user's message must not be consumed"
+
+
+async def test_a_long_message_is_truncated_rather_than_rejected(
+    client: AsyncClient, admin: dict
+) -> None:
+    repository_id, _, _ = await wopi_setup(client, admin)
+
+    response = await set_message(client, admin, repository_id, "x" * 900)
+
+    assert response.status_code == 200
+    assert len(response.json()["message"]) == 500
+
+
 async def test_empty_saves_are_refused(client: AsyncClient, admin: dict) -> None:
     _, file_id, token = await wopi_setup(client, admin)
 

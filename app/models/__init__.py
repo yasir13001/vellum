@@ -5,6 +5,7 @@ Alembic autogenerate and for ``create_all`` in tests.
 """
 
 from app.models.base import Base
+from app.models.editor import PendingSaveMessage
 from app.models.lock import EditorLock
 from app.models.merge import MergeRequest, MergeStatus
 from app.models.repository import (
@@ -27,6 +28,7 @@ __all__ = [
     "EditorLock",
     "MergeRequest",
     "MergeStatus",
+    "PendingSaveMessage",
     "Repository",
     "Session",
     "User",

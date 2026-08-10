@@ -8,7 +8,17 @@
       <a href="/repositories/{{ repository.id }}?branch={{ branch.name }}">← {{ repository.name }}</a>
       <span class="muted small">on branch <span class="mono">{{ branch.name }}</span></span>
     </div>
-    <div class="row">
+    <div class="row editor-save">
+      {% if not error %}
+        {# The message travels separately from the document: WOPI sends bytes
+           and nothing else, so it is parked server-side just before the save. #}
+        <label class="sr-only" for="commit-message">Commit message</label>
+        <input id="commit-message" type="text" maxlength="500"
+               placeholder="What did you change?" autocomplete="off" />
+        <button class="btn btn-sm btn-primary" id="save-button" type="button">
+          Save version
+        </button>
+      {% endif %}
       <span class="small muted" id="save-status">Every save becomes a commit</span>
       <a class="btn btn-sm" href="/repositories/{{ repository.id }}?branch={{ branch.name }}">
         Done editing
@@ -89,18 +99,108 @@
 
         document.getElementById("editor-form").submit();
 
+        var input = document.getElementById("commit-message");
+        var button = document.getElementById("save-button");
+
+        function post(message) {
+          frame.contentWindow.postMessage(JSON.stringify(message), origin);
+        }
+
+        // Collabora ignores host commands until told the host is listening.
+        var ready = false;
+
+        var historyUrl = "/api/repositories/{{ repository.id }}/commits"
+                       + "?branch=" + encodeURIComponent({{ branch.name | tojson }})
+                       + "&limit=1";
+
+        async function latestCommit() {
+          var r = await fetch(historyUrl, {credentials: "same-origin", cache: "no-store"});
+          if (!r.ok) return null;
+          var commits = await r.json();
+          return commits.length ? commits[0] : null;
+        }
+
+        // Confirmation comes from our own history rather than from Collabora's
+        // postMessage: the message names vary between releases, and a commit
+        // appearing in the log is the thing the user actually cares about.
+        async function waitForCommit(previousId) {
+          for (var i = 0; i < 30; i++) {
+            await new Promise(function (r) { setTimeout(r, 1000); });
+            var commit = await latestCommit();
+            if (commit && commit.id !== previousId) return commit;
+          }
+          return null;
+        }
+
+        async function save() {
+          if (!ready) {
+            status.textContent = "The editor is still loading...";
+            return;
+          }
+          button.disabled = true;
+          status.textContent = "Saving...";
+
+          var previous = await latestCommit();
+          try {
+            // Park the message first: the save that follows is what consumes it.
+            var body = new URLSearchParams();
+            body.set("branch", {{ branch.name | tojson }});
+            body.set("message", input.value);
+            await fetch(
+              "/repositories/{{ repository.id }}/editor-message",
+              {method: "POST", body: body, credentials: "same-origin"}
+            );
+          } catch (e) {
+            status.textContent = "Could not reach the server";
+            button.disabled = false;
+            return;
+          }
+
+          post({MessageId: "Action_Save",
+                Values: {DontTerminateEdit: true, DontSaveIfUnmodified: false}});
+
+          var committed = await waitForCommit(previous ? previous.id : null);
+          if (committed) {
+            status.textContent = 'Committed ' + committed.id.slice(0, 8)
+                               + ': "' + committed.message + '"';
+            input.value = "";
+          } else {
+            // Saving an unmodified document is a no-op, which is correct but
+            // looks like a failure unless it is spelled out.
+            status.textContent = "No new version - the document has no unsaved changes";
+          }
+          button.disabled = false;
+        }
+
+        button.addEventListener("click", save);
+        input.addEventListener("keydown", function (event) {
+          if (event.key === "Enter") { event.preventDefault(); save(); }
+        });
+
         // Collabora reports saves over postMessage; surface them so the user can
         // see that their work has been versioned.
         window.addEventListener("message", function (event) {
           if (event.origin !== origin) return;
           var message;
           try { message = JSON.parse(event.data); } catch (e) { return; }
-          if (message.MessageId === "Document_Modified") {
-            status.textContent = "Unsaved changes";
-          } else if (message.MessageId === "Action_Save_Resp" ||
-                     message.MessageId === "Document_Saved") {
-            status.textContent = "Saved — committed at " + new Date().toLocaleTimeString();
+
+          if (message.MessageId === "App_LoadingStatus" &&
+              message.Values && message.Values.Status === "Document_Loaded") {
+            ready = true;
+            post({MessageId: "Host_PostmessageReady"});
+            status.textContent = "Every save becomes a commit";
+          } else if (message.MessageId === "Document_Modified" ||
+                     (message.MessageId === "Doc_ModifiedStatus" &&
+                      message.Values && message.Values.Modified)) {
+            if (!button.disabled) status.textContent = "Unsaved changes";
           }
+        });
+
+        // Tell Collabora we are listening as soon as the frame is up; the
+        // loading-status message above confirms it and re-sends.
+        frame.addEventListener("load", function () {
+          post({MessageId: "Host_PostmessageReady"});
+          ready = true;
         });
       })();
     </script>

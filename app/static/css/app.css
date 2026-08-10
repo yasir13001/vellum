@@ -416,3 +416,23 @@ del.word { background: var(--removed-bg); color: var(--removed); padding: 0 0.15
 }
 
 .editor-page .flash { margin: 1.25rem; }
+
+.editor-save { flex-wrap: nowrap; }
+.editor-save input[type="text"] { width: min(22rem, 40vw); }
+@media (max-width: 720px) {
+  .editor-save { flex-wrap: wrap; }
+  .editor-save input[type="text"] { width: 100%; }
+}
+
+/* Visible to screen readers, not on screen. */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
