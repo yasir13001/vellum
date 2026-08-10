@@ -27,6 +27,27 @@ param(
 $ErrorActionPreference = "Stop"
 Set-Location (Split-Path $PSScriptRoot -Parent)
 
+function Test-Docker {
+    <#
+      Whether the Docker daemon is answering.
+
+      Windows PowerShell 5.1 wraps a native command's stderr in an ErrorRecord,
+      which $ErrorActionPreference = "Stop" turns into a terminating error. So a
+      stopped Docker produced a wall of PowerShell internals instead of the
+      actionable message below. Only the exit code is meaningful here.
+    #>
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        & docker info 2>&1 | Out-Null
+        return $LASTEXITCODE -eq 0
+    } catch {
+        return $false
+    } finally {
+        $ErrorActionPreference = $previous
+    }
+}
+
 function Get-LanAddress {
     $candidates = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
         Where-Object {
@@ -63,8 +84,14 @@ if (-not $env:COLLAB_SECRET_KEY -and -not $hasKeyInEnvFile) {
 
 if (-not $NoEditing) {
     Write-Host "Checking Collabora..." -ForegroundColor Cyan
-    docker info *> $null
-    if ($LASTEXITCODE -ne 0) { throw "Docker is not running. Start Docker Desktop, or pass -NoEditing." }
+    if (-not (Test-Docker)) {
+        Write-Host ""
+        Write-Host "Docker is not running, so the editor cannot start." -ForegroundColor Yellow
+        Write-Host "  Start Docker Desktop and run this again, or" -ForegroundColor Yellow
+        Write-Host "  run without in-browser editing:  .\scripts\run-dev.ps1 -NoEditing" -ForegroundColor Yellow
+        Write-Host ""
+        exit 1
+    }
 
     # Collabora runs in a container, where 127.0.0.1 is the container itself.
     # The callback address must therefore be one the CONTAINER can route to, and
