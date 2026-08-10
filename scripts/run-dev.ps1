@@ -49,13 +49,34 @@ function Test-Docker {
 }
 
 function Get-LanAddress {
-    $candidates = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+    <#
+      The address other machines on the LAN can reach.
+
+      Picked from the interface that owns the default route. Virtual switches
+      created by WSL, Hyper-V and Docker also carry ordinary-looking private
+      addresses - this machine has 172.26.160.1 on vEthernet (WSL) - but nothing
+      outside this PC can reach them. Choosing one of those would configure the
+      whole system with an address that works locally and fails for every
+      colleague, which is the failure this function exists to prevent.
+    #>
+    $routed = Get-NetIPConfiguration -ErrorAction SilentlyContinue |
+        Where-Object {
+            $_.IPv4DefaultGateway -and
+            $_.IPv4Address -and
+            $_.NetAdapter.Status -eq "Up"
+        } | Select-Object -First 1
+    if ($routed) { return $routed.IPv4Address[0].IPAddress }
+
+    # No default route (an isolated LAN with no gateway). Fall back to a
+    # physical adapter, still skipping the virtual switches.
+    $physical = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
         Where-Object {
             $_.IPAddress -notlike "127.*" -and
             $_.IPAddress -notlike "169.254.*" -and
-            $_.PrefixOrigin -ne "WellKnown"
+            $_.InterfaceAlias -notmatch "vEthernet|WSL|Hyper-V|Loopback|Docker"
         } | Sort-Object -Property SkipAsSource
-    if ($candidates) { return $candidates[0].IPAddress }
+    if ($physical) { return $physical[0].IPAddress }
+
     return "127.0.0.1"
 }
 

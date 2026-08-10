@@ -326,6 +326,30 @@ SERVER_HOST=192.168.1.50 COLLAB_SECRET_KEY=$(python -c "import secrets;print(sec
   docker compose up -d
 ```
 
+### Serving other machines on the LAN
+
+Run the script with no `-ServerHost` and it uses this machine's LAN address for all
+three URLs. Colleagues then open `http://<that address>:8000`.
+
+Two things have to be true for them, beyond the server running:
+
+1. **Inbound ports are allowed.** The app listens on 8000 and Collabora on 9980; a
+   colleague needs both, because the editor iframe is loaded from 9980 by *their*
+   browser. In an elevated PowerShell:
+
+   ```powershell
+   New-NetFirewallRule -DisplayName "Collaborator app"    -Direction Inbound -Protocol TCP -LocalPort 8000 -Action Allow -Profile Private,Domain
+   New-NetFirewallRule -DisplayName "Collabora editor"    -Direction Inbound -Protocol TCP -LocalPort 9980 -Action Allow -Profile Private,Domain
+   ```
+
+   `Private,Domain` deliberately excludes public networks.
+
+2. **The address does not move.** The server's IP is baked into the editor URLs at
+   startup, so a DHCP lease that changes leaves everyone with a dead editor. Best fix
+   is a **DHCP reservation on the router**, tying this machine's MAC to one address —
+   no client-side configuration and no risk of an address conflict. Failing that, a
+   static IP on the adapter works; pick something outside the router's DHCP pool.
+
 ### Troubleshooting the editor
 
 **"127.0.0.1 refused to connect" / the iframe cannot load.** Collabora builds its
