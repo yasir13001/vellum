@@ -202,7 +202,7 @@ tbody tr:last-child td { border-bottom: none; }
 label { display: block; font-size: 0.85rem; font-weight: 600; margin-bottom: 0.3rem; }
 
 input[type="text"], input[type="password"], input[type="email"], input[type="file"],
-select, textarea {
+input[type="search"], select, textarea {
   width: 100%;
   padding: 0.5rem 0.65rem;
   border: 1px solid var(--border-strong);
@@ -381,6 +381,46 @@ del.word { background: var(--removed-bg); color: var(--removed); padding: 0 0.15
 .stat { display: flex; flex-direction: column; }
 .stat-value { font-size: 1.35rem; font-weight: 650; }
 .stat-label { font-size: 0.78rem; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.03em; }
+
+/* ------------------------------------------------------- search and tabs */
+
+.searchbar { display: flex; gap: 0.5rem; margin-bottom: 1rem; }
+.searchbar input[type="search"] { flex: 1; }
+
+.tabs {
+  display: flex;
+  gap: 0.25rem;
+  border-bottom: 1px solid var(--border);
+  margin: 0 0 1rem;
+}
+
+.tab {
+  background: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  padding: 0.5rem 0.85rem;
+  font: inherit;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.tab:hover { color: var(--text); }
+
+.tab-active {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+  font-weight: 600;
+}
+
+.revert-form {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-bottom: 0.35rem;
+}
+.revert-form input[name="commit"] { width: min(16rem, 100%); font-family: var(--mono); }
+.revert-form input[name="message"] { flex: 1; min-width: 12rem; }
 
 /* ------------------------------------------------------------------ editor */
 

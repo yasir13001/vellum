@@ -24,6 +24,8 @@ from app.services import auth as auth_service
 from app.services import merges as merge_service
 from app.services import repositories as repo_service
 from app.services import save_messages
+from app.storage.blanks import CREATABLE_TYPES, TYPE_LABELS
+from app.storage.filetypes import FileType
 from app.web.deps import WebAdmin, WebUser
 from app.web.templates import render
 from app.wopi import discovery
@@ -56,8 +58,13 @@ async def home():
 
 
 @router.get("/repositories")
-async def repository_list(request: Request, user: WebUser, session: DbSession):
-    repositories = await repo_service.list_repositories(session)
+async def repository_list(
+    request: Request,
+    user: WebUser,
+    session: DbSession,
+    q: str | None = None,
+):
+    repositories = await repo_service.list_repositories(session, query=q)
 
     rows = []
     for repository in repositories:
@@ -89,6 +96,8 @@ async def repository_list(request: Request, user: WebUser, session: DbSession):
             "nav": "repositories",
             "repositories": rows,
             "max_upload_mb": settings.max_upload_mb,
+            "query": q or "",
+            "creatable_types": [(t.value, TYPE_LABELS[t]) for t in CREATABLE_TYPES],
         },
     )
 
@@ -132,6 +141,38 @@ async def create_repository(
 
     await session.commit()
     return _redirect(f"/repositories/{repository.id}", "Document created.")
+
+
+@router.post("/repositories/blank")
+async def create_blank_document(
+    user: WebUser,
+    session: DbSession,
+    name: Annotated[str, Form()],
+    file_type: Annotated[str, Form()],
+    description: Annotated[str | None, Form()] = None,
+):
+    """Start a new empty document instead of uploading one."""
+    try:
+        chosen = FileType(file_type)
+    except ValueError:
+        return _redirect("/repositories", f"Unknown document type {file_type!r}.", "error")
+
+    try:
+        repository, _, _ = await repo_service.create_blank_repository(
+            session,
+            name=name,
+            file_type=chosen,
+            author=user,
+            description=description or None,
+        )
+    except repo_service.RepositoryError as exc:
+        await session.rollback()
+        return _redirect("/repositories", exc.message, "error")
+
+    await session.commit()
+    return _redirect(
+        f"/repositories/{repository.id}", f"Blank {chosen.value} document created."
+    )
 
 
 # ---------------------------------------------------------- repository detail
@@ -336,6 +377,42 @@ async def compare(
         context["error"] = exc.message
 
     return render(request, "repos/compare.html", context)
+
+
+@router.post("/repositories/{repository_id}/revert")
+async def revert_document(
+    repository_id: uuid.UUID,
+    user: WebUser,
+    session: DbSession,
+    commit: Annotated[str, Form()],
+    branch: Annotated[str, Form()] = "",
+    message: Annotated[str | None, Form()] = None,
+):
+    """Put an earlier version back, as a new commit on top."""
+    back = f"/repositories/{repository_id}"
+    try:
+        repository = await repo_service.get_repository(session, repository_id)
+        target_branch = await repo_service.get_branch(
+            session, repository_id, branch or repository.default_branch
+        )
+        back = f"/repositories/{repository_id}?branch={quote(target_branch.name)}"
+        new_commit, restored = await repo_service.revert_branch_to_commit(
+            session,
+            repository=repository,
+            branch=target_branch,
+            reference=commit,
+            author=user,
+            message=message or None,
+        )
+    except repo_service.RepositoryError as exc:
+        await session.rollback()
+        return _redirect(back, exc.message, "error")
+
+    await session.commit()
+    return _redirect(
+        back,
+        f"Reverted to {restored.id.hex[:8]} as commit {new_commit.id.hex[:8]}.",
+    )
 
 
 # ---------------------------------------------------------- in-browser editor

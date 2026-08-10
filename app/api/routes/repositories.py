@@ -22,7 +22,7 @@ from app.schemas.repository import (
 )
 from app.services import repositories as repo_service
 from app.storage.blobs import BlobNotFoundError
-from app.storage.filetypes import mime_type_for
+from app.storage.filetypes import FileType, mime_type_for
 
 router = APIRouter(prefix="/repositories", tags=["repositories"])
 
@@ -79,10 +79,46 @@ def _content_response(commit: Commit, repository: Repository, *, filename: str) 
 
 
 @router.get("", response_model=list[RepositoryOut])
-async def list_repositories(_: CurrentUser, session: DbSession):
+async def list_repositories(
+    _: CurrentUser,
+    session: DbSession,
+    q: Annotated[str | None, Query(description="Search name and description")] = None,
+):
     return [
-        RepositoryOut.model_validate(r) for r in await repo_service.list_repositories(session)
+        RepositoryOut.model_validate(r)
+        for r in await repo_service.list_repositories(session, query=q)
     ]
+
+
+@router.post(
+    "/blank", response_model=CreateRepositoryResponse, status_code=status.HTTP_201_CREATED
+)
+async def create_blank_repository(
+    user: CurrentUser,
+    session: DbSession,
+    name: Annotated[str, Form()],
+    file_type: Annotated[FileType, Form(description="docx, xlsx or pptx")],
+    description: Annotated[str | None, Form()] = None,
+):
+    """Start a document from an empty file rather than an upload.
+
+    Blank PDFs are refused: a PDF is a rendering of something else, and an empty
+    one cannot be authored in the editor.
+    """
+    try:
+        repository, branch, commit = await repo_service.create_blank_repository(
+            session, name=name, file_type=file_type, author=user, description=description
+        )
+    except repo_service.RepositoryError as exc:
+        raise _http_error(exc) from exc
+
+    await session.commit()
+    await session.refresh(commit)
+    return CreateRepositoryResponse(
+        repository=RepositoryOut.model_validate(repository),
+        branch=_branch_out(branch, repository),
+        commit=CommitOut.from_commit(commit),
+    )
 
 
 @router.post("", response_model=CreateRepositoryResponse, status_code=status.HTTP_201_CREATED)
@@ -257,6 +293,49 @@ async def create_commit(
         branch=_branch_out(target, repository),
         created=created,
         message="committed" if created else "no changes: content is identical to the branch head",
+    )
+
+
+@router.post("/{repository_id}/revert", response_model=CommitResponse)
+async def revert_to_commit(
+    repository_id: uuid.UUID,
+    user: CurrentUser,
+    session: DbSession,
+    commit: Annotated[str, Form(description="Full or abbreviated commit id")],
+    branch: Annotated[str | None, Form()] = None,
+    message: Annotated[str | None, Form()] = None,
+):
+    """Restore a branch to an earlier commit's contents, as a new commit.
+
+    Nothing is erased: the reverted-away versions stay in the log and can be
+    restored the same way.
+    """
+    try:
+        repository = await repo_service.get_repository(session, repository_id)
+        target_branch = await repo_service.get_branch(
+            session, repository_id, branch or repository.default_branch
+        )
+        new_commit, restored = await repo_service.revert_branch_to_commit(
+            session,
+            repository=repository,
+            branch=target_branch,
+            reference=commit,
+            author=user,
+            message=message,
+        )
+    except repo_service.RepositoryError as exc:
+        await session.rollback()
+        raise _http_error(exc) from exc
+
+    await session.commit()
+    await session.refresh(new_commit)
+    return CommitResponse(
+        commit=CommitOut.from_commit(new_commit),
+        branch=_branch_out(target_branch, repository),
+        # A revert that changed nothing is refused upstream, so reaching here
+        # always means a commit was written.
+        created=True,
+        message=f"Reverted to {restored.id.hex[:8]}.",
     )
 
 

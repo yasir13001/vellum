@@ -228,6 +228,52 @@ async def test_the_upload_form_can_be_closed_again(page: Browser, live_server: s
     assert page.errors == []
 
 
+async def test_search_filters_the_list_as_you_type(page: Browser, live_server: str) -> None:
+    """HTMX swaps the results in place; the whole page must not be replaced."""
+    with httpx.Client(base_url=live_server, follow_redirects=True, timeout=30) as client:
+        client.post("/login", data={"identifier": CREDENTIALS["username"],
+                                    "password": CREDENTIALS["password"]})
+        for name in ("Alpha Contract", "Beta Invoice"):
+            client.post("/repositories/blank", data={"name": name, "file_type": "docx"})
+
+    await page.goto(f"{live_server}/repositories")
+    assert await page.wait_for("document.body.innerText.includes('Alpha Contract')")
+    assert await page.evaluate("document.body.innerText.includes('Beta Invoice')")
+
+    await page.evaluate("""
+        (function () {
+          var input = document.getElementById('q');
+          input.value = 'Alpha';
+          input.dispatchEvent(new Event('input', {bubbles: true}));
+        })()""")
+
+    assert await page.wait_for(
+        "!document.body.innerText.includes('Beta Invoice')", timeout=15
+    ), "the non-matching document should disappear"
+    assert await page.evaluate("document.body.innerText.includes('Alpha Contract')")
+    assert await page.evaluate("!!document.getElementById('q')"), "the search box survives"
+    assert page.errors == []
+
+
+async def test_a_blank_document_can_be_created_from_the_page(
+    page: Browser, live_server: str
+) -> None:
+    await page.goto(f"{live_server}/repositories")
+
+    assert await page.click_text("New document")
+    assert await page.wait_for("!!document.querySelector('.tabs')")
+    assert await page.click_text("Start a blank document")
+    assert await page.wait_for(
+        "!!document.querySelector(\"form[action='/repositories/blank']\").getClientRects().length"
+    )
+
+    options = await page.evaluate(
+        "Array.from(document.getElementById('blank-type').options).map(o => o.value)"
+    )
+    assert options == ["docx", "xlsx", "pptx"], "PDF is upload-only"
+    assert page.errors == []
+
+
 async def test_alpine_and_htmx_actually_load(page: Browser, live_server: str) -> None:
     """Vendored locally — if a file is missing the whole UI silently stops working."""
     await page.goto(f"{live_server}/repositories")

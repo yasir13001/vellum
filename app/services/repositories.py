@@ -17,7 +17,7 @@ import re
 import uuid
 from typing import BinaryIO
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import diffing
@@ -31,7 +31,8 @@ from app.models.repository import (
 )
 from app.models.user import User
 from app.storage import get_blob_store
-from app.storage.blobs import BlobStore, BlobTooLargeError, StoredBlob
+from app.storage.blanks import BlankNotSupportedError, create_blank
+from app.storage.blobs import BlobNotFoundError, BlobStore, BlobTooLargeError, StoredBlob
 from app.storage.filetypes import (
     FileContentMismatchError,
     FileType,
@@ -92,8 +93,29 @@ async def get_repository(session: AsyncSession, repository_id: uuid.UUID) -> Rep
     return repository
 
 
-async def list_repositories(session: AsyncSession) -> list[Repository]:
+async def list_repositories(
+    session: AsyncSession, *, query: str | None = None
+) -> list[Repository]:
+    """All documents, or those matching a search term.
+
+    Matched case-insensitively against name and description. Lowercasing both
+    sides rather than relying on ILIKE keeps the behaviour identical on SQLite
+    and Postgres, whose default collations disagree.
+    """
     stmt = select(Repository).order_by(Repository.name)
+
+    term = (query or "").strip().lower()
+    if term:
+        # Escape the LIKE wildcards so searching for "report_v2" does not treat
+        # the underscore as "any character".
+        pattern = "%" + term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        stmt = stmt.where(
+            or_(
+                func.lower(Repository.name).like(pattern, escape="\\"),
+                func.lower(Repository.description).like(pattern, escape="\\"),
+            )
+        )
+
     return list((await session.execute(stmt)).scalars().all())
 
 
@@ -117,6 +139,92 @@ async def get_commit(session: AsyncSession, commit_id: uuid.UUID) -> Commit:
     if commit is None:
         raise NotFoundError("commit not found")
     return commit
+
+
+# The history view shows commits by their first eight characters, so that is the
+# shortest thing a person can reasonably be asked to type back in.
+MIN_COMMIT_REFERENCE = 4
+
+
+async def resolve_commit(
+    session: AsyncSession, repository_id: uuid.UUID, reference: str
+) -> Commit:
+    """Find a commit from what a person typed.
+
+    Accepts a full UUID or a leading fragment of one, in any case and with or
+    without dashes, because the id shown in the history is an abbreviation and
+    that is what gets copied.
+    """
+    text = (reference or "").strip().lower().replace("-", "")
+    if len(text) < MIN_COMMIT_REFERENCE:
+        raise ValidationError(
+            f"enter at least {MIN_COMMIT_REFERENCE} characters of a commit id"
+        )
+    if any(c not in "0123456789abcdef" for c in text):
+        raise ValidationError(f"{reference!r} is not a commit id")
+
+    stmt = select(Commit).where(Commit.repository_id == repository_id)
+    candidates = [
+        commit
+        for commit in (await session.execute(stmt)).scalars().all()
+        if commit.id.hex.startswith(text)
+    ]
+
+    if not candidates:
+        raise NotFoundError(f"no commit in this document starts with {reference!r}")
+    if len(candidates) > 1:
+        # Refusing beats guessing: reverting to the wrong version silently would
+        # be worse than asking for another character.
+        shown = ", ".join(sorted(c.id.hex[:8] for c in candidates)[:5])
+        raise ValidationError(
+            f"{reference!r} matches {len(candidates)} commits ({shown}); type more characters"
+        )
+    return candidates[0]
+
+
+async def revert_branch_to_commit(
+    session: AsyncSession,
+    *,
+    repository: Repository,
+    branch: Branch,
+    reference: str,
+    author: User,
+    message: str | None = None,
+    store: BlobStore | None = None,
+) -> tuple[Commit, Commit]:
+    """Restore a branch to the contents of an earlier commit, as a new commit.
+
+    History is append-only here, so a revert does not remove anything: it puts
+    the old bytes back on top as an ordinary commit. The reverted-away work stays
+    in the log and can itself be restored the same way.
+
+    Returns the new commit and the one it restored.
+    """
+    target = await resolve_commit(session, repository.id, reference)
+
+    store = store or get_blob_store()
+    try:
+        data = store.get_bytes(target.content_hash)
+    except BlobNotFoundError as exc:  # pragma: no cover - corrupted store
+        raise NotFoundError(
+            f"the stored content for commit {target.id.hex[:8]} is missing"
+        ) from exc
+
+    short = target.id.hex[:8]
+    commit, created = await commit_to_branch(
+        session,
+        repository=repository,
+        branch=branch,
+        data=data,
+        author=author,
+        message=message or f"Revert to {short}",
+        store=store,
+    )
+    if not created:
+        raise ValidationError(
+            f"{branch.name} already matches commit {short}; nothing to revert"
+        )
+    return commit, target
 
 
 # ---------------------------------------------------------------- blob helpers
@@ -200,6 +308,37 @@ def _validate_branch_name(name: str) -> str:
             "digits, '.', '_', '-' and '/'"
         )
     return name
+
+
+async def create_blank_repository(
+    session: AsyncSession,
+    *,
+    name: str,
+    file_type: FileType,
+    author: User,
+    description: str | None = None,
+    store: BlobStore | None = None,
+) -> tuple[Repository, Branch, Commit]:
+    """Start a document from nothing, rather than from an uploaded file.
+
+    The generated file goes through exactly the same path as an upload, so its
+    first commit, diff and history are indistinguishable from one.
+    """
+    try:
+        data = create_blank(file_type, title=name)
+    except BlankNotSupportedError as exc:
+        raise ValidationError(str(exc)) from exc
+
+    return await create_repository(
+        session,
+        name=name,
+        filename=f"blank.{file_type.value}",
+        data=data,
+        author=author,
+        description=description,
+        message=f"Create blank {file_type.value} document",
+        store=store,
+    )
 
 
 async def create_repository(

@@ -18,9 +18,47 @@
 
     {# Reopens after a rejected upload so the user is not left staring at an
        error with no way to retry. #}
-    <div class="card" x-show="open" x-cloak style="margin-bottom:1.25rem">
+    <div class="card" x-show="open" x-cloak style="margin-bottom:1.25rem"
+         x-data="{ mode: 'upload' }">
       <h2>Add a document</h2>
-      <form method="post" action="/repositories" enctype="multipart/form-data">
+
+      <div class="tabs" role="tablist">
+        <button type="button" class="tab" role="tab" @click="mode = 'upload'"
+                :class="{ 'tab-active': mode === 'upload' }"
+                :aria-selected="mode === 'upload'">Upload a file</button>
+        <button type="button" class="tab" role="tab" @click="mode = 'blank'"
+                :class="{ 'tab-active': mode === 'blank' }"
+                :aria-selected="mode === 'blank'">Start a blank document</button>
+      </div>
+
+      <form method="post" action="/repositories/blank" x-show="mode === 'blank'" x-cloak>
+        <div class="grid-2">
+          <div class="field">
+            <label for="blank-name">Name</label>
+            <input id="blank-name" name="name" type="text" required
+                   placeholder="Q3 Report" />
+          </div>
+          <div class="field">
+            <label for="blank-type">Format</label>
+            <select id="blank-type" name="file_type" required>
+              {% for value, label in creatable_types %}
+                <option value="{{ value }}">{{ label }}</option>
+              {% endfor %}
+            </select>
+            <p class="field-hint">
+              PDFs cannot be created empty — upload one to view and annotate it.
+            </p>
+          </div>
+        </div>
+        <div class="field">
+          <label for="blank-description">Description <span class="muted">(optional)</span></label>
+          <input id="blank-description" name="description" type="text" />
+        </div>
+        <button class="btn btn-primary" type="submit">Create blank document</button>
+      </form>
+
+      <form method="post" action="/repositories" enctype="multipart/form-data"
+            x-show="mode === 'upload'">
         <div class="grid-2">
           <div class="field">
             <label for="file">File</label>
@@ -42,6 +80,19 @@
     </div>
   </div>
 
+  {# A plain GET form, so search works without JavaScript; HTMX upgrades it to
+     filter as you type and swaps only the results below. #}
+  <form class="searchbar" method="get" action="/repositories" role="search"
+        hx-get="/repositories" hx-target="#document-list" hx-select="#document-list"
+        hx-swap="outerHTML" hx-push-url="true"
+        hx-trigger="input from:#q changed delay:250ms, search from:#q">
+    <label class="sr-only" for="q">Search documents</label>
+    <input id="q" name="q" type="search" value="{{ query }}" autocomplete="off"
+           placeholder="Search documents by name or description" />
+    <noscript><button class="btn" type="submit">Search</button></noscript>
+  </form>
+
+  <div id="document-list">
   {% if repositories %}
     <div class="card">
       <div class="table-scroll">
@@ -77,10 +128,19 @@
         </table>
       </div>
     </div>
+  {% elif query %}
+    <div class="empty">
+      <p><strong>Nothing matches “{{ query }}”.</strong></p>
+      <p class="small"><a href="/repositories">Clear the search</a> to see every document.</p>
+    </div>
   {% else %}
     <div class="empty">
       <p><strong>No documents yet.</strong></p>
-      <p class="small">Upload a Word, Excel, PowerPoint or PDF file to start tracking its history.</p>
+      <p class="small">
+        Upload a Word, Excel, PowerPoint or PDF file to start tracking its history,
+        or start a blank one.
+      </p>
     </div>
   {% endif %}
+  </div>
 {% endblock %}
