@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -15,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from app.api import api_router
 from app.config import BASE_DIR, settings
 from app.db import engine
-from app.schema import upgrade_to_head
+from app.schema import run_migrations
 from app.storage import get_blob_store
 from app.web import web_router
 from app.web.deps import (
@@ -42,8 +43,11 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         # correct schema but never alters an existing one, so a database holding
         # real work would silently stop matching the code after any change.
         # Postgres deployments run `alembic upgrade head` from their entrypoint.
-        async with engine.begin() as connection:
-            await connection.run_sync(upgrade_to_head)
+        #
+        # On a worker thread with its own synchronous connection: Alembic is
+        # synchronous, and running it through the async engine's greenlet worker
+        # deadlocks — startup hangs after logging the upgrade and never finishes.
+        await asyncio.to_thread(run_migrations)
     yield
     await engine.dispose()
 

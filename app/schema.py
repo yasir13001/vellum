@@ -25,7 +25,7 @@ from pathlib import Path
 from alembic import command
 from alembic.config import Config
 from alembic.runtime.migration import MigrationContext
-from sqlalchemy import Connection, inspect
+from sqlalchemy import Connection, create_engine, inspect
 
 from app.config import BASE_DIR, Settings, settings
 
@@ -74,7 +74,13 @@ def adoption_revision(connection: Connection) -> str | None:
 
 
 def upgrade_to_head(connection: Connection, cfg: Settings | None = None) -> None:
-    """Stamp an unversioned database if needed, then run outstanding migrations."""
+    """Stamp an unversioned database if needed, then run outstanding migrations.
+
+    Takes a **synchronous** connection. Alembic is synchronous throughout, and
+    driving it through an async engine's greenlet worker deadlocks: startup hangs
+    after logging the upgrade and never completes. Callers on an event loop
+    should use :func:`run_migrations`, which does this on a worker thread.
+    """
     config = alembic_config(cfg)
     # Alembic's env.py uses this connection instead of opening its own, so the
     # whole thing runs against the caller's transaction.
@@ -87,3 +93,33 @@ def upgrade_to_head(connection: Connection, cfg: Settings | None = None) -> None
             command.stamp(config, baseline)
 
     command.upgrade(config, "head")
+
+
+def sync_database_url(cfg: Settings | None = None) -> str:
+    """The database URL with its async driver removed.
+
+    Alembic needs a synchronous driver; the application otherwise only ever
+    holds an async one.
+    """
+    cfg = cfg or settings
+    url = cfg.database_url
+    for async_driver, sync_driver in (
+        ("sqlite+aiosqlite", "sqlite"),
+        ("postgresql+asyncpg", "postgresql"),
+    ):
+        if url.startswith(async_driver):
+            return sync_driver + url[len(async_driver) :]
+    return url
+
+
+def run_migrations(cfg: Settings | None = None) -> None:
+    """Bring the database up to head on its own synchronous connection.
+
+    Blocking, so call it with ``asyncio.to_thread`` from async startup.
+    """
+    engine = create_engine(sync_database_url(cfg), future=True)
+    try:
+        with engine.begin() as connection:
+            upgrade_to_head(connection, cfg)
+    finally:
+        engine.dispose()
