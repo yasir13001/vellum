@@ -4,21 +4,75 @@
 {% block content %}
   <div class="page-head">
     <div>
-      <h1>{{ repository.name }} <span class="tag">.{{ repository.file_type.value }}</span></h1>
+      <h1>
+        {{ repository.name }}
+        {% if repository.is_folder %}
+          <span class="tag tag-folder">folder</span>
+        {% else %}
+          <span class="tag">.{{ repository.file_type.value }}</span>
+        {% endif %}
+      </h1>
       <p class="subtitle">
         {% if repository.description %}{{ repository.description }} · {% endif %}
         Owned by {{ repository.owner | display_name }}
+        {% if repository.is_folder %} · {{ files | length }} file(s){% endif %}
       </p>
     </div>
     <div class="row">
-      <a class="btn btn-primary" href="/repositories/{{ repository.id }}/edit?branch={{ branch.name }}">
-        Edit in browser
-      </a>
-      <a class="btn" href="/api/repositories/{{ repository.id }}/content?branch={{ branch.name }}">
-        Download
-      </a>
+      {# A folder has no single thing to edit or download; those actions live
+         on each file in the listing below instead. #}
+      {% if not repository.is_folder %}
+        <a class="btn btn-primary" href="/repositories/{{ repository.id }}/edit?branch={{ branch.name }}">
+          Edit in browser
+        </a>
+        <a class="btn" href="/api/repositories/{{ repository.id }}/content?branch={{ branch.name }}">
+          Download
+        </a>
+      {% endif %}
     </div>
   </div>
+
+  {% if repository.is_folder %}
+    <div class="card" style="margin-bottom:1.25rem">
+      <div class="card-head">
+        <h2>Files</h2>
+        <span class="small muted">on <span class="mono">{{ branch.name }}</span></span>
+      </div>
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr><th>File</th><th>Type</th><th>Size</th><th></th></tr>
+          </thead>
+          <tbody>
+            {% for entry in files %}
+              <tr>
+                <td>
+                  {% if entry.directory %}
+                    <span class="muted small">{{ entry.directory }}/</span>
+                  {% endif %}
+                  <strong>{{ entry.name }}</strong>
+                </td>
+                <td><span class="tag">.{{ entry.file_type.value }}</span></td>
+                <td class="small muted">{{ entry.blob.size | filesizeformat }}</td>
+                <td class="row">
+                  {% if entry.file_type in editable_types %}
+                    <a class="btn btn-sm btn-primary"
+                       href="/repositories/{{ repository.id }}/edit?branch={{ branch.name }}&path={{ entry.path | urlencode }}">
+                      Edit
+                    </a>
+                  {% endif %}
+                  <a class="btn btn-sm"
+                     href="/api/repositories/{{ repository.id }}/content?branch={{ branch.name }}&path={{ entry.path | urlencode }}">
+                    Download
+                  </a>
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  {% endif %}
 
   {% if error %}<div class="flash flash-error">{{ error }}</div>{% endif %}
 

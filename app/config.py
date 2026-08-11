@@ -69,6 +69,12 @@ class Settings(BaseSettings):
     # limit exists so one user cannot fill the server's disk in a single request.
     max_upload_mb: int = 100
 
+    # Ceiling on a single folder upload. A folder picker will happily hand over
+    # a user's entire Documents directory by accident, and every file is read
+    # into memory to be hashed and validated.
+    max_folder_files: int = 250
+    max_folder_mb: int = 500
+
     # --- Collabora CODE / WOPI -------------------------------------------
     # Three separate URLs because they are genuinely three different network
     # paths, and conflating them is the classic reason a WOPI setup fails:
@@ -118,6 +124,10 @@ class Settings(BaseSettings):
     @property
     def max_upload_bytes(self) -> int:
         return self.max_upload_mb * 1024 * 1024
+
+    @property
+    def max_folder_bytes(self) -> int:
+        return self.max_folder_mb * 1024 * 1024
 
     @property
     def blob_dir(self) -> Path:

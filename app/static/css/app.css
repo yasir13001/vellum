@@ -258,6 +258,8 @@ input:focus, select:focus, textarea:focus {
   white-space: nowrap;
 }
 .tag-admin { color: var(--accent); border-color: var(--accent); }
+.tag-folder { color: var(--accent); border-color: var(--accent); font-weight: 600; }
+.field-error { color: var(--removed); }
 .tag-default { color: var(--accent); border-color: var(--accent); }
 .tag-clean { color: var(--added); border-color: var(--added); background: var(--added-bg); }
 .tag-conflicted { color: var(--removed); border-color: var(--removed); background: var(--removed-bg); }

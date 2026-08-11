@@ -52,9 +52,35 @@ def _branch_out(branch: Branch, repository: Repository) -> BranchOut:
     return BranchOut.from_branch(branch, default_branch=repository.default_branch)
 
 
-def _content_response(commit: Commit, repository: Repository, *, filename: str) -> Response:
+def _content_response(
+    commit: Commit, repository: Repository, *, filename: str, path: str | None = None
+) -> Response:
+    """Return the bytes of a commit, or of one file inside it.
+
+    ``path`` is required for a folder, which has no single content of its own.
+    """
+    if path is None and repository.is_folder:
+        # There is no single thing to send. Say which files there are rather than
+        # leaving the caller to guess the parameter's name.
+        available = ", ".join(sorted(commit.tree)[:5]) or "none"
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"this repository holds several files; add ?path= (for example: {available})",
+        )
+
     try:
-        data = repo_service.read_commit_content(commit)
+        if path is not None:
+            entry = repo_service.entry_at(commit, path)
+            data = repo_service.read_commit_entry(entry)
+            media_type = mime_type_for(entry.file_type)
+            filename = entry.name
+            content_hash = entry.content_hash
+        else:
+            data = repo_service.read_commit_content(commit)
+            media_type = mime_type_for(repository.file_type)
+            content_hash = commit.content_hash or ""
+    except repo_service.RepositoryError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
     except BlobNotFoundError as exc:
         # The DB says this version exists but its bytes are gone — a restore from
         # backup that missed the blob directory, or manual tampering.
@@ -65,12 +91,12 @@ def _content_response(commit: Commit, repository: Repository, *, filename: str) 
 
     return Response(
         content=data,
-        media_type=mime_type_for(repository.file_type),
+        media_type=media_type,
         headers={
             # RFC 5987 encoding keeps non-ASCII document names intact.
             "Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}",
             "X-Commit-Id": str(commit.id),
-            "X-Content-Hash": commit.content_hash,
+            "X-Content-Hash": content_hash,
         },
     )
 
@@ -390,7 +416,11 @@ async def diff(
 
 @router.get("/{repository_id}/commits/{commit_id}/content")
 async def download_commit(
-    repository_id: uuid.UUID, commit_id: uuid.UUID, _: CurrentUser, session: DbSession
+    repository_id: uuid.UUID,
+    commit_id: uuid.UUID,
+    _: CurrentUser,
+    session: DbSession,
+    path: Annotated[str | None, Query()] = None,
 ):
     try:
         repository = await repo_service.get_repository(session, repository_id)
@@ -400,9 +430,12 @@ async def download_commit(
     if commit.repository_id != repository_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="commit not found")
 
-    stem = repository.name.rsplit(".", 1)[0]
-    filename = f"{stem}-{str(commit.id)[:8]}.{repository.file_type.value}"
-    return _content_response(commit, repository, filename=filename)
+    if path is None and not repository.is_folder:
+        stem = repository.name.rsplit(".", 1)[0]
+        filename = f"{stem}-{str(commit.id)[:8]}.{repository.file_type.value}"
+    else:
+        filename = repository.name
+    return _content_response(commit, repository, filename=filename, path=path)
 
 
 @router.get("/{repository_id}/content")
@@ -411,8 +444,13 @@ async def download_branch_head(
     _: CurrentUser,
     session: DbSession,
     branch: Annotated[str | None, Query()] = None,
+    path: Annotated[str | None, Query()] = None,
 ):
-    """Download the current version of a branch — the "check out" download."""
+    """Download the current version of a branch — the "check out" download.
+
+    ``path`` picks one file out of a folder; without it a folder has nothing
+    single to return and says so.
+    """
     try:
         repository = await repo_service.get_repository(session, repository_id)
         target = await repo_service.get_branch(
@@ -423,6 +461,8 @@ async def download_branch_head(
         raise _http_error(exc) from exc
 
     filename = repository.name
-    if not filename.lower().endswith(f".{repository.file_type.value}"):
+    if not repository.is_folder and not filename.lower().endswith(
+        f".{repository.file_type.value}"
+    ):
         filename = f"{filename}.{repository.file_type.value}"
-    return _content_response(commit, repository, filename=filename)
+    return _content_response(commit, repository, filename=filename, path=path)

@@ -95,9 +95,23 @@ async def _resolve(session: DbSession, file_id: str, token: str) -> WopiContext 
     return WopiContext(claims, repository, branch, user)
 
 
-def _filename(repository: Repository) -> str:
+def _filename(repository: Repository, file_id: WopiFileId) -> str:
+    if file_id.path:
+        return file_id.path.rsplit("/", 1)[-1]
     suffix = f".{repository.file_type.value}"
     return repository.name if repository.name.lower().endswith(suffix) else repository.name + suffix
+
+
+def _resolve_entry(commit, file_id: WopiFileId):  # noqa: ANN001
+    """The tree entry this identifier addresses, or None if it is gone.
+
+    A file can be deleted from a folder while someone still has it open, so this
+    is a normal outcome rather than an error to raise through.
+    """
+    if file_id.path:
+        return commit.tree.get(file_id.path)
+    entries = commit.entries
+    return entries[0] if len(entries) == 1 else None
 
 
 @router.get("/files/{file_id}")
@@ -121,9 +135,14 @@ async def check_file_info(
         tzinfo=UTC
     )
 
+    entry = _resolve_entry(commit, resolved.claims.file_id)
+    if entry is None:
+        # The file was removed from the folder while this editor was open.
+        return NOT_FOUND
+
     return {
-        "BaseFileName": _filename(resolved.repository),
-        "Size": commit.blob.size if commit.blob else 0,
+        "BaseFileName": _filename(resolved.repository, resolved.claims.file_id),
+        "Size": entry.blob.size if entry.blob else 0,
         "OwnerId": str(resolved.repository.owner_id),
         "UserId": str(resolved.user.id),
         "UserFriendlyName": resolved.user.display_name or resolved.user.username,
@@ -144,7 +163,7 @@ async def check_file_info(
         # Getting this wrong silently blocks every host/editor message.
         "PostMessageOrigin": resolved.claims.origin or settings.wopi_host_url,
         "BreadcrumbBrandName": settings.app_name,
-        "BreadcrumbDocName": resolved.repository.name,
+        "BreadcrumbDocName": resolved.claims.file_id.path or resolved.repository.name,
         "IsUserLocked": bool(lock and lock.held_by_id != resolved.user.id),
     }
 
@@ -159,15 +178,19 @@ async def get_file(
         return resolved
 
     commit = await repo_service.get_commit(session, resolved.branch.head_commit_id)
+    entry = _resolve_entry(commit, resolved.claims.file_id)
+    if entry is None:
+        return NOT_FOUND
+
     try:
-        data = get_blob_store().get_bytes(commit.content_hash)
+        data = get_blob_store().get_bytes(entry.content_hash)
     except Exception:
         logger.exception("blob missing for commit %s", commit.id)
         return Response(status_code=404)
 
     return Response(
         content=data,
-        media_type=mime_type_for(resolved.repository.file_type),
+        media_type=mime_type_for(entry.file_type),
         headers={"X-WOPI-ItemVersion": str(commit.id)},
     )
 
@@ -212,15 +235,30 @@ async def put_file(
         user_id=resolved.user.id,
     )
 
+    message = typed or f"Edited in Collabora by {resolved.user.username}"
+    path = resolved.claims.file_id.path
+
     try:
-        commit, created = await repo_service.commit_to_branch(
-            session,
-            repository=resolved.repository,
-            branch=resolved.branch,
-            data=data,
-            author=resolved.user,
-            message=typed or f"Edited in Collabora by {resolved.user.username}",
-        )
+        if resolved.repository.is_folder:
+            # Only the edited path changes; every other file in the folder is
+            # carried forward, so an edit here is not a whole-folder replacement.
+            commit, created = await repo_service.commit_files_to_folder(
+                session,
+                repository=resolved.repository,
+                branch=resolved.branch,
+                author=resolved.user,
+                message=message,
+                upserts=[repo_service.IncomingFile(path=path, data=data)],
+            )
+        else:
+            commit, created = await repo_service.commit_to_branch(
+                session,
+                repository=resolved.repository,
+                branch=resolved.branch,
+                data=data,
+                author=resolved.user,
+                message=message,
+            )
     except repo_service.RepositoryError as exc:
         await session.rollback()
         logger.warning("WOPI save rejected: %s", exc.message)

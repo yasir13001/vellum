@@ -25,7 +25,13 @@ from app.services import merges as merge_service
 from app.services import repositories as repo_service
 from app.services import save_messages
 from app.storage.blanks import CREATABLE_TYPES, TYPE_LABELS
-from app.storage.filetypes import FileType
+from app.storage.filetypes import (
+    DOCUMENT_TYPES,
+    FileType,
+    UnsupportedFileTypeError,
+    file_type_from_name,
+)
+from app.storage.paths import strip_common_root
 from app.web.deps import WebAdmin, WebUser
 from app.web.templates import render
 from app.wopi import discovery
@@ -35,6 +41,10 @@ from app.wopi.tokens import create_access_token as create_wopi_token
 router = APIRouter(tags=["web"], include_in_schema=False)
 
 MAX_HISTORY = 100
+
+# Formats Collabora can open. Images are versioned but not editable in place,
+# and a PDF opens read-only, so neither gets an Edit button in a folder listing.
+EDITABLE_TYPES = DOCUMENT_TYPES - {FileType.pdf}
 
 
 def _redirect(path: str, message: str | None = None, kind: str = "success") -> RedirectResponse:
@@ -84,6 +94,7 @@ async def repository_list(
                 "commit_count": await repo_service.count_commits(session, repository.id),
                 "updated_at": latest.created_at if latest else repository.created_at,
                 "last_author": latest.author if latest else None,
+                "file_count": len(latest.entries) if latest else 0,
             }
         )
 
@@ -96,6 +107,7 @@ async def repository_list(
             "nav": "repositories",
             "repositories": rows,
             "max_upload_mb": settings.max_upload_mb,
+            "max_folder_files": settings.max_folder_files,
             "query": q or "",
             "creatable_types": [(t.value, TYPE_LABELS[t]) for t in CREATABLE_TYPES],
         },
@@ -141,6 +153,100 @@ async def create_repository(
 
     await session.commit()
     return _redirect(f"/repositories/{repository.id}", "Document created.")
+
+
+@router.post("/repositories/folder")
+async def create_folder(
+    user: WebUser,
+    session: DbSession,
+    files: Annotated[list[UploadFile], File()],
+    name: Annotated[str | None, Form()] = None,
+    description: Annotated[str | None, Form()] = None,
+):
+    """Create a repository from a folder of files.
+
+    Unsupported files are skipped rather than failing the upload. A real folder
+    contains .DS_Store, thumbs.db and whatever else the operating system leaves
+    lying around, and refusing the whole thing over one of those would make the
+    feature unusable. What was skipped is reported so nothing disappears quietly.
+    """
+    if len(files) > settings.max_folder_files:
+        return _redirect(
+            "/repositories",
+            f"That folder has {len(files)} files; the limit is "
+            f"{settings.max_folder_files}.",
+            "error",
+        )
+
+    incoming: list[repo_service.IncomingFile] = []
+    skipped: list[str] = []
+    total = 0
+
+    for upload in files:
+        # webkitdirectory puts the relative path in the filename field.
+        raw_path = upload.filename or ""
+        try:
+            file_type_from_name(raw_path)
+        except UnsupportedFileTypeError:
+            skipped.append(raw_path)
+            continue
+
+        data = await upload.read()
+        if not data:
+            skipped.append(raw_path)
+            continue
+
+        total += len(data)
+        if total > settings.max_folder_bytes:
+            return _redirect(
+                "/repositories",
+                f"That folder is larger than {settings.max_folder_mb} MB.",
+                "error",
+            )
+        incoming.append(repo_service.IncomingFile(path=raw_path, data=data))
+
+    if not incoming:
+        return _redirect(
+            "/repositories",
+            "None of those files can be versioned. Office documents and images are supported.",
+            "error",
+        )
+
+    paths = strip_common_root([f.path.replace("\\", "/") for f in incoming])
+    incoming = [
+        repo_service.IncomingFile(path=path, data=f.data)
+        for path, f in zip(paths, incoming, strict=True)
+    ]
+
+    try:
+        repository, _, _ = await repo_service.create_folder_repository(
+            session,
+            name=name or _folder_name(files) or "untitled folder",
+            files=incoming,
+            author=user,
+            description=description or None,
+        )
+    except repo_service.RepositoryError as exc:
+        await session.rollback()
+        return _redirect("/repositories", exc.message, "error")
+
+    await session.commit()
+    note = f"Folder created with {len(incoming)} file(s)."
+    if skipped:
+        shown = ", ".join(sorted(skipped)[:3])
+        more = f" and {len(skipped) - 3} more" if len(skipped) > 3 else ""
+        note += f" Skipped {len(skipped)} unsupported file(s): {shown}{more}."
+    return _redirect(f"/repositories/{repository.id}", note)
+
+
+def _folder_name(files: list[UploadFile]) -> str | None:
+    """The folder the user picked, taken from the shared first path segment."""
+    roots = {
+        (upload.filename or "").replace("\\", "/").split("/")[0]
+        for upload in files
+        if "/" in (upload.filename or "").replace("\\", "/")
+    }
+    return roots.pop() if len(roots) == 1 else None
 
 
 @router.post("/repositories/blank")
@@ -199,6 +305,7 @@ async def repository_detail(
             limit=MAX_HISTORY,
         )
         merges = await merge_service.list_merge_requests(session, repository_id)
+        head = await repo_service.get_commit(session, current.head_commit_id)
     except repo_service.RepositoryError as exc:
         return _redirect("/repositories", exc.message, "error")
 
@@ -213,6 +320,9 @@ async def repository_detail(
             "branch": current,
             "commits": commits,
             "merges": merges,
+            # Sorted so directories read together rather than in insertion order.
+            "files": sorted(head.entries, key=lambda entry: entry.path.lower()),
+            "editable_types": EDITABLE_TYPES,
             "error": request.query_params.get("error"),
         },
     )
@@ -425,6 +535,7 @@ async def edit_document(
     user: WebUser,
     session: DbSession,
     branch: str | None = None,
+    path: str | None = None,
 ):
     """Open the document in Collabora.
 
@@ -437,14 +548,19 @@ async def edit_document(
         current = await repo_service.get_branch(
             session, repository_id, branch or repository.default_branch
         )
+        head = await repo_service.get_commit(session, current.head_commit_id)
+        # A folder needs to know which file; a document has only one, so its path
+        # is resolved here rather than asked for.
+        entry = repo_service.entry_at(head, path) if path else _sole_entry(head, repository)
     except repo_service.RepositoryError as exc:
-        return _redirect("/repositories", exc.message, "error")
+        return _redirect(f"/repositories/{repository_id}", exc.message, "error")
 
     context = {
         "user": user,
         "nav": "repositories",
         "repository": repository,
         "branch": current,
+        "entry": entry,
         "error": None,
         "editor_src": None,
         "access_token": None,
@@ -460,7 +576,7 @@ async def edit_document(
         return render(request, "repos/edit.html", context)
 
     try:
-        urlsrc = await discovery.editor_url_for(repository.file_type)
+        urlsrc = await discovery.editor_url_for(entry.file_type)
     except discovery.DiscoveryError as exc:
         context["error"] = str(exc)
         return render(request, "repos/edit.html", context)
@@ -469,7 +585,11 @@ async def edit_document(
     # editor iframe are never on two different hostnames.
     collabora_base = _matching_loopback_base(settings.collabora_public_url, request)
 
-    file_id = WopiFileId(repository_id=repository.id, branch=current.name)
+    file_id = WopiFileId(
+        repository_id=repository.id,
+        branch=current.name,
+        path=entry.path if repository.is_folder else "",
+    )
     # The origin this particular browser is using — an IP for one colleague, a
     # .local name for another. It rides in the token so CheckFileInfo can hand it
     # back to Collabora as PostMessageOrigin.
@@ -493,6 +613,16 @@ async def edit_document(
         }
     )
     return render(request, "repos/edit.html", context)
+
+
+def _sole_entry(commit, repository):  # noqa: ANN001
+    """The one file in a document repository, or an error naming the problem."""
+    entries = commit.entries
+    if len(entries) == 1:
+        return entries[0]
+    raise repo_service.ValidationError(
+        f"{repository.name!r} holds several files; choose one to edit"
+    )
 
 
 def _origin(url: str) -> str:

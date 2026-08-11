@@ -29,7 +29,48 @@
         <button type="button" class="tab" role="tab" @click="mode = 'blank'"
                 :class="{ 'tab-active': mode === 'blank' }"
                 :aria-selected="mode === 'blank'">Start a blank document</button>
+        <button type="button" class="tab" role="tab" @click="mode = 'folder'"
+                :class="{ 'tab-active': mode === 'folder' }"
+                :aria-selected="mode === 'folder'">Upload a folder</button>
       </div>
+
+      {# webkitdirectory is how a browser offers a folder picker. It is prefixed
+         but implemented everywhere that matters; the input degrades to an
+         ordinary multi-file picker where it is not, which still works. #}
+      <form method="post" action="/repositories/folder" enctype="multipart/form-data"
+            x-show="mode === 'folder'" x-cloak x-data="{ chosen: 0, tooMany: false }">
+        <div class="grid-2">
+          <div class="field">
+            <label for="folder">Folder</label>
+            <input id="folder" name="files" type="file" required multiple webkitdirectory
+                   @change="chosen = $event.target.files.length;
+                            tooMany = chosen > {{ max_folder_files }}" />
+            <p class="field-hint" x-show="!chosen" x-cloak>
+              Every file in the folder is versioned together, under one history.
+            </p>
+            <p class="field-hint" x-show="chosen && !tooMany" x-cloak>
+              <span x-text="chosen"></span> file(s) selected.
+            </p>
+            <p class="field-hint field-error" x-show="tooMany" x-cloak>
+              That is more than {{ max_folder_files }} files. Choose a smaller folder.
+            </p>
+          </div>
+          <div class="field">
+            <label for="folder-name">Name <span class="muted">(optional)</span></label>
+            <input id="folder-name" name="name" type="text"
+                   placeholder="Defaults to the folder name" />
+          </div>
+        </div>
+        <div class="field">
+          <label for="folder-description">Description <span class="muted">(optional)</span></label>
+          <input id="folder-description" name="description" type="text" />
+        </div>
+        <p class="field-hint">
+          Office documents and images are kept. Anything else in the folder is
+          skipped, and the result tells you what was left out.
+        </p>
+        <button class="btn btn-primary" type="submit" :disabled="tooMany">Create folder</button>
+      </form>
 
       <form method="post" action="/repositories/blank" x-show="mode === 'blank'" x-cloak>
         <div class="grid-2">
@@ -115,7 +156,14 @@
                     <div class="small muted">{{ item.repository.description }}</div>
                   {% endif %}
                 </td>
-                <td><span class="tag">.{{ item.repository.file_type.value }}</span></td>
+                <td>
+                  {% if item.repository.is_folder %}
+                    <span class="tag tag-folder">folder</span>
+                    <span class="small muted">{{ item.file_count }} file(s)</span>
+                  {% else %}
+                    <span class="tag">.{{ item.repository.file_type.value }}</span>
+                  {% endif %}
+                </td>
                 <td>{{ item.branch_count }}</td>
                 <td>{{ item.commit_count }}</td>
                 <td class="small muted" title="{{ item.updated_at | absolute_time }}">

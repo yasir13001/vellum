@@ -39,11 +39,14 @@ class WopiFileId:
 
     repository_id: uuid.UUID
     branch: str
+    # Which file inside a folder repository. Empty for a single document, whose
+    # repository and branch already identify it completely.
+    path: str = ""
 
     def encode(self) -> str:
-        raw = f"{self.repository_id}|{self.branch}".encode()
-        # base64url without padding: branch names contain '/' and '.', which are
-        # awkward inside a path segment.
+        raw = f"{self.repository_id}|{self.branch}|{self.path}".encode()
+        # base64url without padding: branch names and paths contain '/' and '.',
+        # which are awkward inside a path segment.
         return base64.urlsafe_b64encode(raw).decode().rstrip("=")
 
     @classmethod
@@ -51,10 +54,15 @@ class WopiFileId:
         padding = "=" * (-len(value) % 4)
         try:
             raw = base64.urlsafe_b64decode(value + padding).decode()
-            repository_id, _, branch = raw.partition("|")
+            # Split from the left twice: a path may itself contain '|', which is
+            # legal in a filename on Linux.
+            repository_id, _, rest = raw.partition("|")
+            branch, separator, path = rest.partition("|")
             if not branch:
                 raise ValueError("missing branch")
-            return cls(repository_id=uuid.UUID(repository_id), branch=branch)
+            if not separator and path:  # pragma: no cover - defensive
+                raise ValueError("malformed identifier")
+            return cls(repository_id=uuid.UUID(repository_id), branch=branch, path=path)
         except (ValueError, binascii.Error, UnicodeDecodeError) as exc:
             raise WopiFileIdError(f"invalid WOPI file id: {value!r}") from exc
 

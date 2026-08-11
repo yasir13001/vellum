@@ -6,6 +6,9 @@
   <div class="editor-bar">
     <div>
       <a href="/repositories/{{ repository.id }}?branch={{ branch.name }}">← {{ repository.name }}</a>
+      {% if entry and repository.is_folder %}
+        <span class="muted small">/ <span class="mono">{{ entry.path }}</span></span>
+      {% endif %}
       <span class="muted small">on branch <span class="mono">{{ branch.name }}</span></span>
     </div>
     <div class="row editor-save">
@@ -32,7 +35,7 @@
       <p class="small" style="margin:0.35rem 0 0">{{ error }}</p>
       <p class="small" style="margin:0.35rem 0 0">
         You can still
-        <a href="/api/repositories/{{ repository.id }}/content?branch={{ branch.name }}">download</a>
+        <a href="/api/repositories/{{ repository.id }}/content?branch={{ branch.name }}{% if entry and repository.is_folder %}&path={{ entry.path | urlencode }}{% endif %}">download</a>
         the file, edit it locally, and upload it again from the document page.
       </p>
     </div>
@@ -61,7 +64,7 @@
       </ul>
       <p class="small" style="margin:0.5rem 0 0">
         You can still
-        <a href="/api/repositories/{{ repository.id }}/content?branch={{ branch.name }}">download</a>
+        <a href="/api/repositories/{{ repository.id }}/content?branch={{ branch.name }}{% if entry and repository.is_folder %}&path={{ entry.path | urlencode }}{% endif %}">download</a>
         the file, edit it locally, and upload it from the document page.
       </p>
     </div>

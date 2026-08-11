@@ -7,6 +7,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.models.repository import RepositoryKind
 from app.storage.filetypes import FileType
 
 
@@ -80,7 +81,9 @@ class RepositoryOut(BaseModel):
     id: uuid.UUID
     name: str
     description: str | None
-    file_type: FileType
+    kind: RepositoryKind
+    # Null for a folder, which holds whatever mix of formats it was given.
+    file_type: FileType | None
     default_branch: str
     owner: AuthorOut
     created_at: datetime
