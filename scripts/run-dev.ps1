@@ -21,7 +21,8 @@ param(
     [string]$ServerHost,
     [int]$Port = 8000,
     [int]$CollaboraPort = 9980,
-    [switch]$NoEditing
+    [switch]$NoEditing,
+    [switch]$NoReload
 )
 
 $ErrorActionPreference = "Stop"
@@ -194,4 +195,19 @@ Write-Host ""
 
 # 0.0.0.0 so other machines on the LAN can reach it; binding to 127.0.0.1 would
 # make the server invisible to everyone but this computer.
-& $python -m uvicorn app.main:app --host 0.0.0.0 --port $Port
+$uvicornArgs = @("-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", $Port)
+
+if (-not $NoReload) {
+    # Pick up code changes without a restart. Without this a long-running server
+    # quietly serves whatever it was started with, and a feature added since
+    # looks broken - a new route answers 404 rather than doing nothing visible.
+    #
+    # Scoped to app/ deliberately: watching the working directory would also
+    # watch the SQLite database and the blob store, so every commit a user makes
+    # would restart the server underneath them.
+    $uvicornArgs += @("--reload", "--reload-dir", "app")
+    Write-Host "  Watching app/ for changes (pass -NoReload to disable)" -ForegroundColor DarkGray
+    Write-Host ""
+}
+
+& $python @uvicornArgs

@@ -120,4 +120,20 @@ if [ -z "${NO_EDITING:-}" ]; then
 fi
 echo
 # 0.0.0.0 so other machines on the LAN can reach it.
-exec "$PYTHON" -m uvicorn app.main:app --host 0.0.0.0 --port "$PORT"
+UVICORN_ARGS="--host 0.0.0.0 --port $PORT"
+
+if [ -z "${NO_RELOAD:-}" ]; then
+    # Pick up code changes without a restart. Without this a long-running server
+    # quietly serves whatever it was started with, and a feature added since
+    # looks broken - a new route answers 404 rather than doing nothing visible.
+    #
+    # Scoped to app/ deliberately: watching the working directory would also
+    # watch the SQLite database and the blob store, so every commit a user makes
+    # would restart the server underneath them.
+    UVICORN_ARGS="$UVICORN_ARGS --reload --reload-dir app"
+    echo "  Watching app/ for changes (set NO_RELOAD=1 to disable)"
+    echo
+fi
+
+# shellcheck disable=SC2086  # deliberate word splitting of the argument list
+exec "$PYTHON" -m uvicorn app.main:app $UVICORN_ARGS
