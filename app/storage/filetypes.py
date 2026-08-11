@@ -1,9 +1,14 @@
-"""Supported document formats and content sniffing.
+"""Supported file formats and content sniffing.
 
-Trusting a client-supplied filename extension is not enough: the diff engines
-parse these files, so a `.docx` that is not actually OOXML would blow up deep
-inside python-docx rather than at the upload boundary. Every upload is therefore
-checked against the bytes it actually contains.
+Two kinds of file live here, and the distinction runs through the whole system:
+
+* **Documents** (docx, xlsx, pptx, pdf) are parsed, so a `.docx` that is not
+  really OOXML would blow up deep inside python-docx rather than at the upload
+  boundary. Every upload is checked against the bytes it actually contains.
+
+* **Opaque** files (images, for now) are stored, hashed and versioned exactly
+  like documents, but never parsed. History can say a logo changed between two
+  commits without pretending to explain how.
 """
 
 from __future__ import annotations
@@ -18,7 +23,22 @@ class FileType(enum.StrEnum):
     xlsx = "xlsx"
     pptx = "pptx"
     pdf = "pdf"
+    # Opaque from here down: versioned, never parsed.
+    jpeg = "jpeg"
+    png = "png"
+    gif = "gif"
+    svg = "svg"
+    webp = "webp"
 
+
+# Formats a diff engine understands. Everything else is opaque.
+DOCUMENT_TYPES: frozenset[FileType] = frozenset(
+    {FileType.docx, FileType.xlsx, FileType.pptx, FileType.pdf}
+)
+
+IMAGE_TYPES: frozenset[FileType] = frozenset(
+    {FileType.jpeg, FileType.png, FileType.gif, FileType.svg, FileType.webp}
+)
 
 # Priority order from §3.6: build and test one format at a time.
 BUILD_ORDER: tuple[FileType, ...] = (FileType.docx, FileType.xlsx, FileType.pptx, FileType.pdf)
@@ -28,7 +48,15 @@ MIME_TYPES: dict[FileType, str] = {
     FileType.xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     FileType.pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     FileType.pdf: "application/pdf",
+    FileType.jpeg: "image/jpeg",
+    FileType.png: "image/png",
+    FileType.gif: "image/gif",
+    FileType.svg: "image/svg+xml",
+    FileType.webp: "image/webp",
 }
+
+# Extensions that are not simply the type's own name.
+EXTENSION_ALIASES: dict[str, FileType] = {"jpg": FileType.jpeg, "jpe": FileType.jpeg}
 
 # The part every OOXML package must contain for that format, used to tell the
 # three ZIP-based formats apart (they are otherwise indistinguishable by magic).
@@ -41,6 +69,13 @@ _OOXML_MARKER: dict[FileType, str] = {
 PDF_MAGIC = b"%PDF-"
 ZIP_MAGIC = b"PK\x03\x04"
 
+_IMAGE_MAGIC: tuple[tuple[bytes, FileType], ...] = (
+    (b"\xff\xd8\xff", FileType.jpeg),
+    (b"\x89PNG\r\n\x1a\n", FileType.png),
+    (b"GIF87a", FileType.gif),
+    (b"GIF89a", FileType.gif),
+)
+
 
 class UnsupportedFileTypeError(Exception):
     pass
@@ -50,21 +85,41 @@ class FileContentMismatchError(Exception):
     """The bytes are not the format the filename claims."""
 
 
+def is_opaque(file_type: FileType) -> bool:
+    """True when the format is versioned but never parsed."""
+    return file_type not in DOCUMENT_TYPES
+
+
 def file_type_from_name(filename: str) -> FileType:
     suffix = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    if suffix in EXTENSION_ALIASES:
+        return EXTENSION_ALIASES[suffix]
     try:
         return FileType(suffix)
     except ValueError as exc:
         supported = ", ".join(f".{t.value}" for t in BUILD_ORDER)
         raise UnsupportedFileTypeError(
-            f"unsupported file type {filename!r}; supported types are {supported}"
+            f"unsupported file type {filename!r}; supported types are {supported}, "
+            "and common image formats"
         ) from exc
 
 
 def sniff_file_type(data: bytes) -> FileType | None:
-    """Identify a document from its content, or None if unrecognised."""
+    """Identify a file from its content, or None if unrecognised."""
     if data.startswith(PDF_MAGIC):
         return FileType.pdf
+
+    for magic, file_type in _IMAGE_MAGIC:
+        if data.startswith(magic):
+            return file_type
+
+    # RIFF....WEBP — the size field sits between the two markers.
+    if data.startswith(b"RIFF") and data[8:12] == b"WEBP":
+        return FileType.webp
+
+    if _looks_like_svg(data):
+        return FileType.svg
+
     if not data.startswith(ZIP_MAGIC):
         return None
 
@@ -80,16 +135,28 @@ def sniff_file_type(data: bytes) -> FileType | None:
     return None
 
 
+def _looks_like_svg(data: bytes) -> bool:
+    """SVG is XML, so it has no magic number — look for the root element.
+
+    Only the head of the file is examined; an XML declaration, a doctype or
+    comments may precede ``<svg``.
+    """
+    head = data[:1024].lstrip()
+    if not head.startswith(b"<"):
+        return False
+    return b"<svg" in data[:4096].lower()
+
+
 def validate_content(data: bytes, expected: FileType) -> None:
     """Raise if `data` is not really `expected`."""
     actual = sniff_file_type(data)
     if actual is None:
         raise FileContentMismatchError(
-            f"file content is not a recognised office document (expected .{expected.value})"
+            f"file content is not a recognised {expected.value} file"
         )
     if actual is not expected:
         raise FileContentMismatchError(
-            f"file content is a .{actual.value} document but .{expected.value} was expected"
+            f"file content is a .{actual.value} file but .{expected.value} was expected"
         )
 
 

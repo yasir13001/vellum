@@ -102,7 +102,7 @@ async def test_upload_content_must_match_its_extension(client: AsyncClient, admi
     )
 
     assert response.status_code == 422
-    assert ".xlsx document" in response.json()["detail"]
+    assert ".xlsx file" in response.json()["detail"]
 
 
 @pytest.mark.parametrize("filename", ["notes.txt", "archive.zip", "noextension"])
