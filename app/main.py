@@ -15,7 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from app.api import api_router
 from app.config import BASE_DIR, settings
 from app.db import engine
-from app.models import Base
+from app.schema import upgrade_to_head
 from app.storage import get_blob_store
 from app.web import web_router
 from app.web.deps import (
@@ -37,10 +37,13 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     # promoted blob has already been renamed to its content-addressed name.
     get_blob_store().sweep_temp_files()
     if settings.is_sqlite:
-        # Single-PC pilots run without an Alembic step; Postgres deployments are
-        # expected to run `alembic upgrade head` as part of their install script.
+        # Single-PC pilots have no separate install step, so the schema is brought
+        # up to date here. Migrations rather than create_all: create_all makes a
+        # correct schema but never alters an existing one, so a database holding
+        # real work would silently stop matching the code after any change.
+        # Postgres deployments run `alembic upgrade head` from their entrypoint.
         async with engine.begin() as connection:
-            await connection.run_sync(Base.metadata.create_all)
+            await connection.run_sync(upgrade_to_head)
     yield
     await engine.dispose()
 

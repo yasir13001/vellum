@@ -13,8 +13,10 @@ from app.models.repository import (
     Blob,
     Branch,
     Commit,
+    CommitEntry,
     CommitParent,
     Repository,
+    RepositoryKind,
 )
 from app.models.user import Session, User, UserRole, UserStatus
 
@@ -24,12 +26,14 @@ __all__ = [
     "Blob",
     "Branch",
     "Commit",
+    "CommitEntry",
     "CommitParent",
     "EditorLock",
     "MergeRequest",
     "MergeStatus",
     "PendingSaveMessage",
     "Repository",
+    "RepositoryKind",
     "Session",
     "User",
     "UserRole",

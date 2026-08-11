@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 import re
 import uuid
+from dataclasses import dataclass
 from typing import BinaryIO
 
 from sqlalchemy import func, or_, select
@@ -26,8 +27,10 @@ from app.models.repository import (
     Blob,
     Branch,
     Commit,
+    CommitEntry,
     CommitParent,
     Repository,
+    RepositoryKind,
 )
 from app.models.user import User
 from app.storage import get_blob_store
@@ -40,6 +43,7 @@ from app.storage.filetypes import (
     file_type_from_name,
     validate_content,
 )
+from app.storage.paths import InvalidPathError, normalise_path
 
 logger = logging.getLogger(__name__)
 
@@ -290,6 +294,22 @@ def _summarize_change(
 # ------------------------------------------------------------------- mutations
 
 
+def _document_path(repository_name: str, file_type: FileType) -> str:
+    """The single file's path inside a document repository.
+
+    Derived from the repository name so the tree reads the way the user thinks of
+    the document, and normalised because a name may contain characters that are
+    legal in a title but not in a filename.
+    """
+    suffix = f".{file_type.value}"
+    stem = repository_name[: -len(suffix)] if repository_name.lower().endswith(suffix) else (
+        repository_name
+    )
+    cleaned = "".join("-" if character in '<>:"|?*\\/' else character for character in stem).strip()
+    cleaned = cleaned.rstrip(". ") or "document"
+    return f"{cleaned}{suffix}"
+
+
 def _validate_repository_name(name: str) -> str:
     name = name.strip()
     if not REPOSITORY_NAME_PATTERN.match(name):
@@ -372,6 +392,7 @@ async def create_repository(
     repository = Repository(
         name=name,
         description=description,
+        kind=RepositoryKind.document,
         file_type=file_type,
         owner_id=author.id,
         default_branch=DEFAULT_BRANCH_NAME,
@@ -385,6 +406,9 @@ async def create_repository(
         message=message,
         content_hash=blob.content_hash,
         diff_json=None,  # a root commit has no parent to diff against
+        # A document repository is a tree of one, so listings, per-file downloads
+        # and folder diffing all work against it without a second code path.
+        entries=_tree([(_document_path(name, file_type), blob.content_hash, file_type)]),
     )
     session.add(commit)
     await session.flush()
@@ -398,6 +422,270 @@ async def create_repository(
     session.add(branch)
     await session.flush()
     return repository, branch, commit
+
+
+# --------------------------------------------------------------- folder trees
+
+
+@dataclass(frozen=True)
+class IncomingFile:
+    """One file on its way into a commit, before it has been stored."""
+
+    path: str
+    data: bytes
+
+
+async def _store_tree(
+    session: AsyncSession, files: list[IncomingFile], *, store: BlobStore | None = None
+) -> tuple[list[tuple[str, str, FileType]], BlobStore]:
+    """Validate, store and record every file, returning tree rows.
+
+    Everything is validated before anything is written, so a folder with one bad
+    file fails whole rather than half-committing.
+    """
+    store = store or get_blob_store()
+    prepared: list[tuple[str, bytes, FileType]] = []
+    seen: set[str] = set()
+
+    for incoming in files:
+        try:
+            path = normalise_path(incoming.path)
+        except InvalidPathError as exc:
+            raise ValidationError(str(exc)) from exc
+
+        if path.lower() in seen:
+            # Case-insensitive: the same repository must be checkable out onto
+            # Windows, where these two paths are one file.
+            raise ValidationError(f"{path!r} appears more than once in this upload")
+        seen.add(path.lower())
+
+        try:
+            file_type = file_type_from_name(path)
+        except UnsupportedFileTypeError as exc:
+            raise ValidationError(str(exc)) from exc
+        prepared.append((path, incoming.data, file_type))
+
+    rows: list[tuple[str, str, FileType]] = []
+    for path, data, file_type in prepared:
+        stored, store = _store_upload(data, file_type=file_type, store=store)
+        blob = await record_blob(session, stored, store)
+        rows.append((path, blob.content_hash, file_type))
+    return rows, store
+
+
+def _tree(rows: list[tuple[str, str, FileType]]) -> list[CommitEntry]:
+    """Build the tree to pass to ``Commit(entries=...)``.
+
+    Handed to the constructor rather than appended afterwards: appending to the
+    collection of an already-flushed commit makes SQLAlchemy load it first, and
+    that lazy load cannot be serviced from async code. Building it up front also
+    keeps the in-memory commit readable straight away.
+    """
+    return [
+        CommitEntry(path=path, content_hash=content_hash, file_type=file_type)
+        for path, content_hash, file_type in rows
+    ]
+
+
+async def create_folder_repository(
+    session: AsyncSession,
+    *,
+    name: str,
+    files: list[IncomingFile],
+    author: User,
+    description: str | None = None,
+    message: str = "Initial commit",
+    store: BlobStore | None = None,
+) -> tuple[Repository, Branch, Commit]:
+    """Create a repository holding a folder of files under one history."""
+    name = _validate_repository_name(name)
+    if not files:
+        raise ValidationError("a folder repository needs at least one file")
+
+    duplicate = (
+        await session.execute(select(Repository).where(func.lower(Repository.name) == name.lower()))
+    ).scalar_one_or_none()
+    if duplicate is not None:
+        raise DuplicateNameError(f"a repository named {name!r} already exists")
+
+    rows, _ = await _store_tree(session, files, store=store)
+
+    repository = Repository(
+        name=name,
+        description=description,
+        kind=RepositoryKind.folder,
+        file_type=None,  # a folder holds whatever mix the user put in it
+        owner_id=author.id,
+        default_branch=DEFAULT_BRANCH_NAME,
+    )
+    session.add(repository)
+    await session.flush()
+
+    commit = Commit(
+        repository_id=repository.id,
+        author_id=author.id,
+        message=message,
+        content_hash=None,  # the tree is the content
+        diff_json=None,  # a root commit has no parent to diff against
+        entries=_tree(rows),
+    )
+    session.add(commit)
+    await session.flush()
+
+    branch = Branch(
+        repository_id=repository.id,
+        name=DEFAULT_BRANCH_NAME,
+        head_commit_id=commit.id,
+        created_by_id=author.id,
+    )
+    session.add(branch)
+    await session.flush()
+    return repository, branch, commit
+
+
+async def commit_files_to_folder(
+    session: AsyncSession,
+    *,
+    repository: Repository,
+    branch: Branch,
+    author: User,
+    message: str,
+    upserts: list[IncomingFile] | None = None,
+    removals: list[str] | None = None,
+    expected_head_id: uuid.UUID | None = None,
+    store: BlobStore | None = None,
+) -> tuple[Commit, bool]:
+    """Add, replace or remove files, committing the resulting tree.
+
+    A commit is a whole snapshot, so the parent's tree is carried forward and
+    only the named paths change. Unchanged files cost one row each and no new
+    bytes, because they point at the blobs they already had.
+    """
+    if not repository.is_folder:
+        raise ValidationError("this repository holds a single document, not a folder")
+    if expected_head_id is not None and expected_head_id != branch.head_commit_id:
+        raise StaleHeadError(
+            "branch has moved on since this edit began; reload the latest version "
+            "or commit to your own branch"
+        )
+
+    parent = await session.get(Commit, branch.head_commit_id)
+    tree = dict(parent.tree) if parent is not None else {}
+
+    for raw in removals or []:
+        try:
+            path = normalise_path(raw)
+        except InvalidPathError as exc:
+            raise ValidationError(str(exc)) from exc
+        if path not in tree:
+            raise NotFoundError(f"{path!r} is not in this repository")
+        del tree[path]
+
+    rows, _ = await _store_tree(session, upserts or [], store=store)
+
+    changed = bool(removals)
+    for path, content_hash, _file_type in rows:
+        existing = tree.get(path)
+        if existing is None or existing.content_hash != content_hash:
+            changed = True
+
+    if not changed:
+        # Every uploaded file is byte-identical to what is already there.
+        return parent, False
+    if not tree and not rows:
+        raise ValidationError("a repository cannot be left with no files")
+
+    new_rows: list[tuple[str, str, FileType]] = []
+    replaced = {path for path, _hash, _ft in rows}
+    for path, entry in tree.items():
+        if path in replaced:
+            continue
+        # Carried forward unchanged: the same blob, referenced again.
+        new_rows.append((path, entry.content_hash, entry.file_type))
+    new_rows.extend(rows)
+
+    commit = Commit(
+        repository_id=repository.id,
+        author_id=author.id,
+        message=message,
+        content_hash=None,
+        diff_json=await _summarize_tree_change(parent, new_rows, store=store),
+        entries=_tree(new_rows),
+    )
+    session.add(commit)
+    await session.flush()
+
+    if parent is not None:
+        session.add(CommitParent(commit_id=commit.id, parent_id=parent.id, position=0))
+
+    branch.head_commit_id = commit.id
+    await session.flush()
+    return commit, True
+
+
+async def _summarize_tree_change(
+    parent: Commit | None,
+    rows: list[tuple[str, str, FileType]],
+    *,
+    store: BlobStore | None = None,
+) -> dict | None:
+    """Which files were added, changed or removed, with a per-file diff summary."""
+    if parent is None:
+        return None
+
+    store = store or get_blob_store()
+    before = parent.tree
+    after = {path: (content_hash, file_type) for path, content_hash, file_type in rows}
+
+    added = sorted(set(after) - set(before))
+    removed = sorted(set(before) - set(after))
+    modified = sorted(
+        path
+        for path in set(before) & set(after)
+        if before[path].content_hash != after[path][0]
+    )
+
+    files: list[dict] = []
+    for path in modified:
+        file_type = after[path][1]
+        entry = {"path": path, "change": "modified", "file_type": file_type.value}
+        summary = _summarize_change(
+            parent_data=store.get_bytes(before[path].content_hash),
+            new_data=store.get_bytes(after[path][0]),
+            file_type=file_type,
+        )
+        if summary is not None:
+            entry["diff"] = summary
+        files.append(entry)
+
+    files.extend({"path": p, "change": "added", "file_type": after[p][1].value} for p in added)
+    files.extend(
+        {"path": p, "change": "removed", "file_type": before[p].file_type.value} for p in removed
+    )
+
+    return {
+        "format": "folder",
+        "summary": {
+            "added": len(added),
+            "removed": len(removed),
+            "modified": len(modified),
+            "unchanged": len(set(before) & set(after)) - len(modified),
+            "total_changes": len(added) + len(removed) + len(modified),
+            "line": _folder_diff_line(len(added), len(modified), len(removed)),
+        },
+        "files": files,
+    }
+
+
+def _folder_diff_line(added: int, modified: int, removed: int) -> str:
+    parts = []
+    if added:
+        parts.append(f"+{added}")
+    if modified:
+        parts.append(f"~{modified}")
+    if removed:
+        parts.append(f"-{removed}")
+    return " ".join(parts) if parts else "no content changes"
 
 
 async def commit_to_branch(
@@ -437,9 +725,18 @@ async def commit_to_branch(
         message=message,
         content_hash=blob.content_hash,
         diff_json=_summarize_change(
-            parent_data=store.get_bytes(parent.content_hash) if parent is not None else None,
+            parent_data=read_commit_content(parent, store) if parent is not None else None,
             new_data=data,
             file_type=repository.file_type,
+        ),
+        entries=_tree(
+            [
+                (
+                    _document_path(repository.name, repository.file_type),
+                    blob.content_hash,
+                    repository.file_type,
+                )
+            ]
         ),
     )
     session.add(commit)
@@ -672,9 +969,48 @@ async def resolve_revision(
 
 def read_commit_content(commit: Commit, store: BlobStore | None = None) -> bytes:
     store = store or get_blob_store()
-    return store.get_bytes(commit.content_hash)
+    return store.get_bytes(_single_hash(commit))
 
 
 def open_commit_content(commit: Commit, store: BlobStore | None = None) -> BinaryIO:
     store = store or get_blob_store()
-    return store.open(commit.content_hash)
+    return store.open(_single_hash(commit))
+
+
+def _single_hash(commit: Commit) -> str:
+    """The blob for a document repository's commit.
+
+    Prefers the tree, which is the source of truth, and falls back to the
+    denormalised column so a commit written before trees existed still reads.
+    """
+    entries = commit.entries
+    if len(entries) == 1:
+        return entries[0].content_hash
+    if commit.content_hash is not None:
+        return commit.content_hash
+    raise ValidationError(
+        "this repository holds several files; ask for one of them by path"
+    )
+
+
+def read_commit_entry(entry: CommitEntry, store: BlobStore | None = None) -> bytes:
+    store = store or get_blob_store()
+    return store.get_bytes(entry.content_hash)
+
+
+def open_commit_entry(entry: CommitEntry, store: BlobStore | None = None) -> BinaryIO:
+    store = store or get_blob_store()
+    return store.open(entry.content_hash)
+
+
+def entry_at(commit: Commit, path: str) -> CommitEntry:
+    """The file at ``path`` in this commit, or NotFoundError."""
+    try:
+        wanted = normalise_path(path)
+    except InvalidPathError as exc:
+        raise ValidationError(str(exc)) from exc
+
+    entry = commit.tree.get(wanted)
+    if entry is None:
+        raise NotFoundError(f"{wanted!r} is not in this version")
+    return entry

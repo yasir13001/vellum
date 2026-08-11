@@ -8,6 +8,7 @@ association table rather than a single column, because a merge commit has two.
 
 from __future__ import annotations
 
+import enum
 import uuid
 from datetime import datetime
 
@@ -50,14 +51,33 @@ class Blob(TimestampMixin, Base):
         return f"<Blob {self.content_hash[:12]} {self.size}B>"
 
 
+class RepositoryKind(enum.StrEnum):
+    """Whether a repository tracks one document or a folder of them.
+
+    Both share the same history machinery — every commit carries a tree of files
+    either way. The distinction only governs what the UI offers and whether a
+    commit is allowed to change which files exist.
+    """
+
+    document = "document"
+    folder = "folder"
+
+
 class Repository(UUIDMixin, TimestampMixin, Base):
     __tablename__ = "repositories"
     __table_args__ = (UniqueConstraint("name", name="uq_repositories_name"),)
 
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[str | None] = mapped_column(Text)
-    file_type: Mapped[FileType] = mapped_column(
-        Enum(FileType, native_enum=False, length=8), nullable=False
+    kind: Mapped[RepositoryKind] = mapped_column(
+        Enum(RepositoryKind, native_enum=False, length=16),
+        default=RepositoryKind.document,
+        nullable=False,
+    )
+    # The format of a single-document repository. Null for folders, which hold
+    # whatever mix of formats the user put in them.
+    file_type: Mapped[FileType | None] = mapped_column(
+        Enum(FileType, native_enum=False, length=8)
     )
     owner_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("users.id", ondelete="RESTRICT"), index=True, nullable=False
@@ -76,8 +96,12 @@ class Repository(UUIDMixin, TimestampMixin, Base):
         back_populates="repository", cascade="all, delete-orphan"
     )
 
+    @property
+    def is_folder(self) -> bool:
+        return self.kind is RepositoryKind.folder
+
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
-        return f"<Repository {self.name}>"
+        return f"<Repository {self.name} ({self.kind.value})>"
 
 
 class Commit(UUIDMixin, TimestampMixin, Base):
@@ -97,8 +121,12 @@ class Commit(UUIDMixin, TimestampMixin, Base):
         ForeignKey("users.id", ondelete="RESTRICT"), index=True, nullable=False
     )
     message: Mapped[str] = mapped_column(Text, nullable=False, default="")
-    content_hash: Mapped[str] = mapped_column(
-        ForeignKey("blobs.content_hash", ondelete="RESTRICT"), nullable=False
+    # The single file's blob for a document repository, and the only reason this
+    # is not simply derived from `entries`: every existing commit predates trees,
+    # and the download and editor paths read it directly. Folder commits leave it
+    # null and use `entries`, which is the source of truth for both kinds.
+    content_hash: Mapped[str | None] = mapped_column(
+        ForeignKey("blobs.content_hash", ondelete="RESTRICT")
     )
     # Structured diff against the first parent, filled in by the format-specific
     # diff engine (M3). Null on a root commit, which has nothing to compare to.
@@ -108,7 +136,13 @@ class Commit(UUIDMixin, TimestampMixin, Base):
 
     repository: Mapped[Repository] = relationship(back_populates="commits")
     author = relationship("User", lazy="selectin")
-    blob: Mapped[Blob] = relationship(lazy="selectin")
+    blob: Mapped[Blob | None] = relationship(lazy="selectin")
+    entries: Mapped[list[CommitEntry]] = relationship(
+        back_populates="commit",
+        cascade="all, delete-orphan",
+        order_by="CommitEntry.path",
+        lazy="selectin",
+    )
 
     parent_links: Mapped[list[CommitParent]] = relationship(
         back_populates="child",
@@ -127,8 +161,57 @@ class Commit(UUIDMixin, TimestampMixin, Base):
         """The branch a merge was made *into* — the mainline, as in `git log --first-parent`."""
         return self.parent_links[0].parent_id if self.parent_links else None
 
+    @property
+    def tree(self) -> dict[str, CommitEntry]:
+        """The files this commit contains, keyed by path."""
+        return {entry.path: entry for entry in self.entries}
+
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return f"<Commit {str(self.id)[:8]} {self.message[:32]!r}>"
+
+
+class CommitEntry(UUIDMixin, Base):
+    """One file inside one commit — the tree, in Git's sense.
+
+    A commit is a complete snapshot, so every file present at that version has a
+    row here, not just the changed ones. That is what makes a commit restorable
+    on its own and lets any two commits be compared without walking history.
+
+    Blobs are shared: a hundred commits that leave a logo untouched all point at
+    the same row in `blobs`, so an unchanged file costs one row, not one copy.
+    """
+
+    __tablename__ = "commit_entries"
+    __table_args__ = (
+        UniqueConstraint("commit_id", "path", name="uq_commit_entries_path"),
+        Index("ix_commit_entries_commit", "commit_id"),
+    )
+
+    commit_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("commits.id", ondelete="CASCADE"), nullable=False
+    )
+    # Relative to the repository root, using forward slashes on every platform.
+    path: Mapped[str] = mapped_column(String(1024), nullable=False)
+    content_hash: Mapped[str] = mapped_column(
+        ForeignKey("blobs.content_hash", ondelete="RESTRICT"), nullable=False
+    )
+    file_type: Mapped[FileType] = mapped_column(
+        Enum(FileType, native_enum=False, length=8), nullable=False
+    )
+
+    commit: Mapped[Commit] = relationship(back_populates="entries")
+    blob: Mapped[Blob] = relationship(lazy="selectin")
+
+    @property
+    def name(self) -> str:
+        return self.path.rsplit("/", 1)[-1]
+
+    @property
+    def directory(self) -> str:
+        return self.path.rsplit("/", 1)[0] if "/" in self.path else ""
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return f"<CommitEntry {self.path} {self.content_hash[:8]}>"
 
 
 class CommitParent(Base):

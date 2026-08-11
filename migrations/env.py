@@ -50,7 +50,23 @@ async def run_migrations_online() -> None:
     await engine.dispose()
 
 
-if context.is_offline_mode():
+def run_migrations_with_connection(connection) -> None:  # noqa: ANN001
+    """Migrate on a connection the caller already opened.
+
+    Used by application startup, which runs migrations inside its own
+    transaction rather than letting Alembic open a second connection to a
+    database SQLite would then have locked.
+    """
+    _configure(connection)
+    with context.begin_transaction():
+        context.run_migrations()
+
+
+_supplied_connection = config.attributes.get("connection")
+
+if _supplied_connection is not None:
+    run_migrations_with_connection(_supplied_connection)
+elif context.is_offline_mode():
     run_migrations_offline()
 else:
     asyncio.run(run_migrations_online())
