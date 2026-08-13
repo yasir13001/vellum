@@ -41,6 +41,7 @@ from app.storage.filetypes import (
     FileType,
     UnsupportedFileTypeError,
     file_type_from_name,
+    is_ignorable,
     validate_content,
 )
 from app.storage.paths import InvalidPathError, normalise_path
@@ -435,19 +436,58 @@ class IncomingFile:
     data: bytes
 
 
+@dataclass(frozen=True)
+class SkippedFile:
+    """A file left out of a folder, and why.
+
+    ``housekeeping`` marks the ones nobody chose to upload — Word's ``~$`` lock
+    files, .DS_Store, a .git directory. They are counted but not reported: a
+    listing full of those would bury the files a user actually cares about
+    hearing were left behind.
+    """
+
+    path: str
+    reason: str
+    housekeeping: bool = False
+
+
 async def _store_tree(
-    session: AsyncSession, files: list[IncomingFile], *, store: BlobStore | None = None
-) -> tuple[list[tuple[str, str, FileType]], BlobStore]:
+    session: AsyncSession,
+    files: list[IncomingFile],
+    *,
+    store: BlobStore | None = None,
+    skip_unusable: bool = False,
+) -> tuple[list[tuple[str, str, FileType]], BlobStore, list[SkippedFile]]:
     """Validate, store and record every file, returning tree rows.
 
     Everything is validated before anything is written, so a folder with one bad
     file fails whole rather than half-committing.
+
+    ``skip_unusable`` is what a folder upload passes. A real working folder
+    contains files nobody chose to put there — Word's ``~$`` lock files carry a
+    .docx extension while being a few bytes of binary — and failing the whole
+    upload because one document happened to be open makes the feature unusable.
+    A single-document upload leaves it off: there the user picked exactly that
+    file, and silence about a rejection would be worse than an error.
+
+    It covers only what a real folder is *expected* to contain: housekeeping
+    files, unsupported formats, and content that does not match its name. Path
+    problems still fail the whole upload either way — see below.
     """
     store = store or get_blob_store()
     prepared: list[tuple[str, bytes, FileType]] = []
+    skipped: list[SkippedFile] = []
     seen: set[str] = set()
 
     for incoming in files:
+        if skip_unusable and is_ignorable(incoming.path):
+            skipped.append(SkippedFile(incoming.path, "housekeeping file", housekeeping=True))
+            continue
+
+        # Path problems are never skipped, however lenient the caller asked to
+        # be. Junk in a folder is expected; a path that escapes the repository or
+        # collides with another is a malformed upload, and quietly dropping one
+        # of two files that claim the same name could lose work.
         try:
             path = normalise_path(incoming.path)
         except InvalidPathError as exc:
@@ -462,7 +502,21 @@ async def _store_tree(
         try:
             file_type = file_type_from_name(path)
         except UnsupportedFileTypeError as exc:
-            raise ValidationError(str(exc)) from exc
+            if not skip_unusable:
+                raise ValidationError(str(exc)) from exc
+            skipped.append(SkippedFile(path, "unsupported file type"))
+            continue
+
+        if skip_unusable:
+            # Check the bytes now rather than at storage time, so a file whose
+            # content does not match its name joins the skip list instead of
+            # aborting everything after it.
+            try:
+                validate_content(incoming.data, file_type)
+            except FileContentMismatchError as exc:
+                skipped.append(SkippedFile(path, str(exc)))
+                continue
+
         prepared.append((path, incoming.data, file_type))
 
     rows: list[tuple[str, str, FileType]] = []
@@ -470,7 +524,7 @@ async def _store_tree(
         stored, store = _store_upload(data, file_type=file_type, store=store)
         blob = await record_blob(session, stored, store)
         rows.append((path, blob.content_hash, file_type))
-    return rows, store
+    return rows, store, skipped
 
 
 def _tree(rows: list[tuple[str, str, FileType]]) -> list[CommitEntry]:
@@ -496,8 +550,12 @@ async def create_folder_repository(
     description: str | None = None,
     message: str = "Initial commit",
     store: BlobStore | None = None,
-) -> tuple[Repository, Branch, Commit]:
-    """Create a repository holding a folder of files under one history."""
+) -> tuple[Repository, Branch, Commit, list[SkippedFile]]:
+    """Create a repository holding a folder of files under one history.
+
+    Returns the skip list alongside the commit: what a folder upload left out is
+    part of its result, not an error, and the caller has to be able to say so.
+    """
     name = _validate_repository_name(name)
     if not files:
         raise ValidationError("a folder repository needs at least one file")
@@ -508,7 +566,15 @@ async def create_folder_repository(
     if duplicate is not None:
         raise DuplicateNameError(f"a repository named {name!r} already exists")
 
-    rows, _ = await _store_tree(session, files, store=store)
+    rows, _, skipped = await _store_tree(session, files, store=store, skip_unusable=True)
+    if not rows:
+        # Name what was rejected: "nothing usable" on its own leaves the user
+        # with no idea which of their files the server disliked, or why.
+        notable = [s for s in skipped if not s.housekeeping] or skipped
+        listed = "; ".join(f"{s.path} ({s.reason})" for s in notable[:3])
+        raise ValidationError(
+            "None of those files can be versioned" + (f": {listed}" if listed else "")
+        )
 
     repository = Repository(
         name=name,
@@ -540,7 +606,90 @@ async def create_folder_repository(
     )
     session.add(branch)
     await session.flush()
+    return repository, branch, commit, skipped
+
+
+async def create_blank_folder_repository(
+    session: AsyncSession,
+    *,
+    name: str,
+    first_file: str,
+    file_type: FileType,
+    author: User,
+    description: str | None = None,
+    store: BlobStore | None = None,
+) -> tuple[Repository, Branch, Commit]:
+    """Start an empty folder holding one blank document.
+
+    A repository cannot hold nothing — a commit with no files has no content to
+    restore and nothing to diff — so a new folder starts with one file the user
+    can open immediately, rather than an empty shell they then have to fill.
+    """
+    try:
+        data = create_blank(file_type, title=first_file)
+    except BlankNotSupportedError as exc:
+        raise ValidationError(str(exc)) from exc
+
+    path = first_file.strip() or f"Untitled.{file_type.value}"
+    if not path.lower().endswith(f".{file_type.value}"):
+        path = f"{path}.{file_type.value}"
+
+    repository, branch, commit, _skipped = await create_folder_repository(
+        session,
+        name=name,
+        files=[IncomingFile(path=path, data=data)],
+        author=author,
+        description=description,
+        message="Initial commit",
+        store=store,
+    )
     return repository, branch, commit
+
+
+async def add_blank_file_to_folder(
+    session: AsyncSession,
+    *,
+    repository: Repository,
+    branch: Branch,
+    path: str,
+    file_type: FileType,
+    author: User,
+    store: BlobStore | None = None,
+) -> tuple[Commit, bool]:
+    """Add a new empty document to an existing folder."""
+    if not repository.is_folder:
+        raise ValidationError("this repository holds a single document, not a folder")
+
+    cleaned = (path or "").strip()
+    if not cleaned:
+        raise ValidationError("give the new file a name")
+    if not cleaned.lower().endswith(f".{file_type.value}"):
+        cleaned = f"{cleaned}.{file_type.value}"
+
+    head = await session.get(Commit, branch.head_commit_id)
+    if head is not None:
+        try:
+            existing = normalise_path(cleaned)
+        except InvalidPathError as exc:
+            raise ValidationError(str(exc)) from exc
+        if existing in head.tree:
+            # Silently replacing a file with an empty one would destroy work.
+            raise ValidationError(f"{existing!r} is already in this folder")
+
+    try:
+        data = create_blank(file_type, title=cleaned.rsplit("/", 1)[-1])
+    except BlankNotSupportedError as exc:
+        raise ValidationError(str(exc)) from exc
+
+    return await commit_files_to_folder(
+        session,
+        repository=repository,
+        branch=branch,
+        author=author,
+        message=f"Add {cleaned}",
+        upserts=[IncomingFile(path=cleaned, data=data)],
+        store=store,
+    )
 
 
 async def commit_files_to_folder(
@@ -554,7 +703,7 @@ async def commit_files_to_folder(
     removals: list[str] | None = None,
     expected_head_id: uuid.UUID | None = None,
     store: BlobStore | None = None,
-) -> tuple[Commit, bool]:
+) -> tuple[Commit, bool, list[SkippedFile]]:
     """Add, replace or remove files, committing the resulting tree.
 
     A commit is a whole snapshot, so the parent's tree is carried forward and
@@ -581,7 +730,9 @@ async def commit_files_to_folder(
             raise NotFoundError(f"{path!r} is not in this repository")
         del tree[path]
 
-    rows, _ = await _store_tree(session, upserts or [], store=store)
+    rows, _, skipped = await _store_tree(
+        session, upserts or [], store=store, skip_unusable=True
+    )
 
     changed = bool(removals)
     for path, content_hash, _file_type in rows:
@@ -591,7 +742,7 @@ async def commit_files_to_folder(
 
     if not changed:
         # Every uploaded file is byte-identical to what is already there.
-        return parent, False
+        return parent, False, skipped
     if not tree and not rows:
         raise ValidationError("a repository cannot be left with no files")
 
@@ -620,7 +771,7 @@ async def commit_files_to_folder(
 
     branch.head_commit_id = commit.id
     await session.flush()
-    return commit, True
+    return commit, True, skipped
 
 
 async def _summarize_tree_change(

@@ -1,8 +1,52 @@
-{# Renders a DiffResult's change list. Expects `diff` (the serialized dict). #}
+{# Renders a DiffResult's change list. Expects `diff` (the serialized dict).
+
+   A folder diff has a different shape from a document one: a list of files that
+   changed, each carrying its own diff. Rendering it through the document branch
+   showed "No content changes" on a commit that plainly had changed, because a
+   folder diff has no top-level `changes` key at all. #}
 {% if diff.get("error") %}
   <div class="flash flash-warn">
     This version could not be compared structurally: {{ diff.error }}
   </div>
+{% elif diff.get("format") == "folder" %}
+  {% if not diff.get("files") %}
+    <div class="empty">
+      <p><strong>No files changed.</strong></p>
+      <p class="small">
+        The stored bytes differ, but every file in the folder is unchanged —
+        usually just a resave.
+      </p>
+    </div>
+  {% else %}
+    {% for file in diff.files %}
+      <div class="change change-{{ file.change }}">
+        <div class="change-head">
+          <span>
+            <strong>{{ file.path }}</strong>
+            <span class="muted">· .{{ file.file_type }}</span>
+          </span>
+          <span class="tag">{{ file.change }}</span>
+        </div>
+        {% if file.change == "modified" %}
+          <div class="change-body">
+            {% if file.diff %}
+              {# The file's own engine already produced this; render it the same
+                 way a single-document diff is rendered. #}
+              {% with diff = file.diff %}
+                {% include "partials/changes.html" %}
+              {% endwith %}
+            {% else %}
+              <p class="small muted">
+                This version changed. There is no structural diff for
+                .{{ file.file_type }} files, so the change is recorded but not
+                explained.
+              </p>
+            {% endif %}
+          </div>
+        {% endif %}
+      </div>
+    {% endfor %}
+  {% endif %}
 {% elif not diff.get("changes") %}
   <div class="empty">
     <p><strong>No content changes.</strong></p>

@@ -90,6 +90,31 @@ def is_opaque(file_type: FileType) -> bool:
     return file_type not in DOCUMENT_TYPES
 
 
+# Files an operating system or Office leaves lying about. None of them was ever
+# chosen by the user, so a folder upload drops them without comment rather than
+# listing them as "skipped" and burying the files that genuinely were skipped.
+_IGNORED_NAMES = {".ds_store", "thumbs.db", "desktop.ini", ".localized", "icon\r"}
+_IGNORED_DIRECTORIES = {".git", ".svn", "__macosx", ".idea", ".vscode", "node_modules"}
+
+
+def is_ignorable(path: str) -> bool:
+    """True for housekeeping files that are never worth versioning.
+
+    ``~$Report.docx`` is the important one: Word writes an owner-lock file
+    beside any document that is open, and it carries a .docx extension while
+    being a few bytes of binary. Treating it as a real document made a single
+    open document enough to fail an entire folder upload.
+    """
+    segments = [segment for segment in path.replace("\\", "/").split("/") if segment]
+    if not segments:
+        return True
+    if any(segment.lower() in _IGNORED_DIRECTORIES for segment in segments[:-1]):
+        return True
+
+    name = segments[-1]
+    return name.startswith("~$") or name.lower() in _IGNORED_NAMES
+
+
 def file_type_from_name(filename: str) -> FileType:
     suffix = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
     if suffix in EXTENSION_ALIASES:

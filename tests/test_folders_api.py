@@ -65,8 +65,11 @@ async def test_unsupported_files_are_skipped_not_fatal(client: AsyncClient, admi
 
     assert response.status_code == 200
     assert "Folder created with 1 file(s)" in response.text
-    assert "Skipped 2 unsupported file(s)" in response.text
+    # Only the file the user might care about is named. .DS_Store was never
+    # chosen by anyone, and listing it would bury the one that matters.
+    assert "Skipped 1" in response.text
     assert "notes.txt" in response.text, "the report must say what was left out"
+    assert ".DS_Store" not in response.text
 
 
 async def test_a_folder_of_nothing_supported_is_refused(client: AsyncClient, admin: dict) -> None:

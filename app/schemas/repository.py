@@ -25,7 +25,9 @@ class CommitOut(BaseModel):
     id: uuid.UUID
     repository_id: uuid.UUID
     message: str
-    content_hash: str
+    # Null for a folder, which has no single content of its own — its bytes live
+    # in the tree, one hash per file.
+    content_hash: str | None
     size: int
     is_merge: bool
     parent_ids: list[uuid.UUID]
@@ -40,12 +42,56 @@ class CommitOut(BaseModel):
             repository_id=commit.repository_id,
             message=commit.message,
             content_hash=commit.content_hash,
-            size=commit.blob.size if commit.blob else 0,
+            # A folder's size is the sum of its files, so the number means the
+            # same thing for both kinds: how much this version weighs.
+            size=(
+                commit.blob.size
+                if commit.blob
+                else sum(entry.blob.size for entry in commit.entries if entry.blob)
+            ),
             is_merge=commit.is_merge,
             parent_ids=commit.parent_ids,
             author=AuthorOut.model_validate(commit.author),
             created_at=commit.created_at,
             diff_summary=commit.diff_json,
+        )
+
+
+class CommitFileOut(BaseModel):
+    """One file inside a commit's tree."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    path: str
+    file_type: str
+    content_hash: str
+    size: int
+
+
+class CommitDetailOut(CommitOut):
+    """A single commit, including the files it contains.
+
+    Separate from CommitOut because history listings return up to a hundred
+    commits, and attaching every file to each of them would turn a log into a
+    payload measured in thousands of rows.
+    """
+
+    files: list[CommitFileOut] = []
+
+    @classmethod
+    def from_commit(cls, commit) -> CommitDetailOut:  # noqa: ANN001 - ORM model
+        base = CommitOut.from_commit(commit)
+        return cls(
+            **base.model_dump(),
+            files=[
+                CommitFileOut(
+                    path=entry.path,
+                    file_type=entry.file_type.value,
+                    content_hash=entry.content_hash,
+                    size=entry.blob.size if entry.blob else 0,
+                )
+                for entry in sorted(commit.entries, key=lambda e: e.path.lower())
+            ],
         )
 
 

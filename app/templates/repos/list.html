@@ -29,10 +29,44 @@
         <button type="button" class="tab" role="tab" @click="mode = 'blank'"
                 :class="{ 'tab-active': mode === 'blank' }"
                 :aria-selected="mode === 'blank'">Start a blank document</button>
+        <button type="button" class="tab" role="tab" @click="mode = 'newfolder'"
+                :class="{ 'tab-active': mode === 'newfolder' }"
+                :aria-selected="mode === 'newfolder'">New empty folder</button>
         <button type="button" class="tab" role="tab" @click="mode = 'folder'"
                 :class="{ 'tab-active': mode === 'folder' }"
                 :aria-selected="mode === 'folder'">Upload a folder</button>
       </div>
+
+      {# An empty folder cannot be committed — there would be nothing to restore
+         or diff — so a new folder starts with one blank file the user can open
+         straight away. #}
+      <form method="post" action="/repositories/folder/blank" x-show="mode === 'newfolder'" x-cloak>
+        <div class="grid-2">
+          <div class="field">
+            <label for="newfolder-name">Folder name</label>
+            <input id="newfolder-name" name="name" type="text" required
+                   placeholder="Q3 Report" />
+          </div>
+          <div class="field">
+            <label for="newfolder-type">First file</label>
+            <div class="row">
+              <input id="newfolder-first" name="first_file" type="text"
+                     placeholder="Untitled" style="flex:1" />
+              <select id="newfolder-type" name="file_type" required>
+                {% for value, label in creatable_types %}
+                  <option value="{{ value }}">.{{ value }}</option>
+                {% endfor %}
+              </select>
+            </div>
+            <p class="field-hint">You can add more files once the folder exists.</p>
+          </div>
+        </div>
+        <div class="field">
+          <label for="newfolder-description">Description <span class="muted">(optional)</span></label>
+          <input id="newfolder-description" name="description" type="text" />
+        </div>
+        <button class="btn btn-primary" type="submit">Create folder</button>
+      </form>
 
       {# webkitdirectory is how a browser offers a folder picker. It is prefixed
          but implemented everywhere that matters; the input degrades to an

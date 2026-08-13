@@ -17,7 +17,9 @@ PNG = bytes.fromhex(
 
 
 async def make_folder(db, user, name="Q3 Pack", files=None):
-    return await repo_service.create_folder_repository(
+    # The service also reports what it left out; these tests hand it only files
+    # it can take, so the skip list is dropped here to keep them readable.
+    repository, branch, commit, _skipped = await repo_service.create_folder_repository(
         db,
         name=name,
         files=files
@@ -28,6 +30,7 @@ async def make_folder(db, user, name="Q3 Pack", files=None):
         ],
         author=user,
     )
+    return repository, branch, commit
 
 
 @pytest.fixture
@@ -65,7 +68,7 @@ async def test_changing_one_file_carries_the_rest_forward(db, user) -> None:
     repository, branch, first = await make_folder(db, user)
     untouched = first.tree["assets/logo.png"].content_hash
 
-    second, created = await repo_service.commit_files_to_folder(
+    second, created, _ = await repo_service.commit_files_to_folder(
         db,
         repository=repository,
         branch=branch,
@@ -83,7 +86,7 @@ async def test_changing_one_file_carries_the_rest_forward(db, user) -> None:
 async def test_adding_and_removing_files(db, user) -> None:
     repository, branch, _first = await make_folder(db, user)
 
-    second, _ = await repo_service.commit_files_to_folder(
+    second, _, _ = await repo_service.commit_files_to_folder(
         db,
         repository=repository,
         branch=branch,
@@ -101,7 +104,7 @@ async def test_adding_and_removing_files(db, user) -> None:
 async def test_the_folder_diff_names_each_changed_file(db, user) -> None:
     repository, branch, _first = await make_folder(db, user)
 
-    second, _ = await repo_service.commit_files_to_folder(
+    second, _, _ = await repo_service.commit_files_to_folder(
         db,
         repository=repository,
         branch=branch,
@@ -125,7 +128,7 @@ async def test_an_image_change_is_reported_without_a_structural_diff(db, user) -
         db, user, files=[IncomingFile("logo.png", PNG), IncomingFile("a.docx", make_docx(["A."]))]
     )
 
-    second, _ = await repo_service.commit_files_to_folder(
+    second, _, _ = await repo_service.commit_files_to_folder(
         db,
         repository=repository,
         branch=branch,
@@ -142,7 +145,7 @@ async def test_an_image_change_is_reported_without_a_structural_diff(db, user) -
 async def test_recommitting_identical_files_is_a_no_op(db, user) -> None:
     repository, branch, first = await make_folder(db, user)
 
-    commit, created = await repo_service.commit_files_to_folder(
+    commit, created, _ = await repo_service.commit_files_to_folder(
         db,
         repository=repository,
         branch=branch,

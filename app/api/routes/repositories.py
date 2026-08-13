@@ -13,6 +13,7 @@ from app.config import settings
 from app.models.repository import Branch, Commit, Repository
 from app.schemas.repository import (
     BranchOut,
+    CommitDetailOut,
     CommitOut,
     CommitResponse,
     CreateBranchRequest,
@@ -365,7 +366,7 @@ async def revert_to_commit(
     )
 
 
-@router.get("/{repository_id}/commits/{commit_id}", response_model=CommitOut)
+@router.get("/{repository_id}/commits/{commit_id}", response_model=CommitDetailOut)
 async def get_commit(
     repository_id: uuid.UUID, commit_id: uuid.UUID, _: CurrentUser, session: DbSession
 ):
@@ -375,7 +376,7 @@ async def get_commit(
         raise _http_error(exc) from exc
     if commit.repository_id != repository_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="commit not found")
-    return CommitOut.from_commit(commit)
+    return CommitDetailOut.from_commit(commit)
 
 
 @router.get("/{repository_id}/diff")

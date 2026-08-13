@@ -242,7 +242,7 @@ async def put_file(
         if resolved.repository.is_folder:
             # Only the edited path changes; every other file in the folder is
             # carried forward, so an edit here is not a whole-folder replacement.
-            commit, created = await repo_service.commit_files_to_folder(
+            commit, created, _ = await repo_service.commit_files_to_folder(
                 session,
                 repository=resolved.repository,
                 branch=resolved.branch,

@@ -25,12 +25,7 @@ from app.services import merges as merge_service
 from app.services import repositories as repo_service
 from app.services import save_messages
 from app.storage.blanks import CREATABLE_TYPES, TYPE_LABELS
-from app.storage.filetypes import (
-    DOCUMENT_TYPES,
-    FileType,
-    UnsupportedFileTypeError,
-    file_type_from_name,
-)
+from app.storage.filetypes import DOCUMENT_TYPES, FileType
 from app.storage.paths import strip_common_root
 from app.web.deps import WebAdmin, WebUser
 from app.web.templates import render
@@ -178,39 +173,14 @@ async def create_folder(
             "error",
         )
 
-    incoming: list[repo_service.IncomingFile] = []
-    skipped: list[str] = []
-    total = 0
-
-    for upload in files:
-        # webkitdirectory puts the relative path in the filename field.
-        raw_path = upload.filename or ""
-        try:
-            file_type_from_name(raw_path)
-        except UnsupportedFileTypeError:
-            skipped.append(raw_path)
-            continue
-
-        data = await upload.read()
-        if not data:
-            skipped.append(raw_path)
-            continue
-
-        total += len(data)
-        if total > settings.max_folder_bytes:
-            return _redirect(
-                "/repositories",
-                f"That folder is larger than {settings.max_folder_mb} MB.",
-                "error",
-            )
-        incoming.append(repo_service.IncomingFile(path=raw_path, data=data))
-
+    # Everything readable goes to the service, which is the single place that
+    # decides what can be versioned. Filtering here as well would leave two sets
+    # of rules to keep in step.
+    incoming, oversized = await _read_folder_uploads(files)
+    if oversized:
+        return _redirect("/repositories", oversized, "error")
     if not incoming:
-        return _redirect(
-            "/repositories",
-            "None of those files can be versioned. Office documents and images are supported.",
-            "error",
-        )
+        return _redirect("/repositories", "That folder had no readable files.", "error")
 
     paths = strip_common_root([f.path.replace("\\", "/") for f in incoming])
     incoming = [
@@ -219,7 +189,7 @@ async def create_folder(
     ]
 
     try:
-        repository, _, _ = await repo_service.create_folder_repository(
+        repository, _, _, unusable = await repo_service.create_folder_repository(
             session,
             name=name or _folder_name(files) or "untitled folder",
             files=incoming,
@@ -231,12 +201,38 @@ async def create_folder(
         return _redirect("/repositories", exc.message, "error")
 
     await session.commit()
-    note = f"Folder created with {len(incoming)} file(s)."
-    if skipped:
-        shown = ", ".join(sorted(skipped)[:3])
-        more = f" and {len(skipped) - 3} more" if len(skipped) > 3 else ""
-        note += f" Skipped {len(skipped)} unsupported file(s): {shown}{more}."
-    return _redirect(f"/repositories/{repository.id}", note)
+    return _redirect(
+        f"/repositories/{repository.id}",
+        _folder_note(f"Folder created with {len(incoming) - len(unusable)} file(s).", unusable),
+    )
+
+
+async def _read_folder_uploads(
+    files: list[UploadFile],
+) -> tuple[list[repo_service.IncomingFile], str | None]:
+    """Read every upload, refusing the batch if it is collectively too large."""
+    incoming: list[repo_service.IncomingFile] = []
+    total = 0
+    for upload in files:
+        # webkitdirectory puts the relative path in the filename field.
+        data = await upload.read()
+        if not data:
+            continue
+        total += len(data)
+        if total > settings.max_folder_bytes:
+            return [], f"That is larger than {settings.max_folder_mb} MB in one go."
+        incoming.append(repo_service.IncomingFile(path=upload.filename or "", data=data))
+    return incoming, None
+
+
+def _folder_note(headline: str, skipped: list[repo_service.SkippedFile]) -> str:
+    """Report only the files the user chose, never the housekeeping ones."""
+    notable = [s for s in skipped if not s.housekeeping]
+    if not notable:
+        return headline
+    shown = "; ".join(f"{s.path} ({s.reason})" for s in sorted(notable, key=lambda s: s.path)[:3])
+    more = f" and {len(notable) - 3} more" if len(notable) > 3 else ""
+    return f"{headline} Skipped {len(notable)}: {shown}{more}."
 
 
 def _folder_name(files: list[UploadFile]) -> str | None:
@@ -247,6 +243,146 @@ def _folder_name(files: list[UploadFile]) -> str | None:
         if "/" in (upload.filename or "").replace("\\", "/")
     }
     return roots.pop() if len(roots) == 1 else None
+
+
+@router.post("/repositories/folder/blank")
+async def create_blank_folder(
+    user: WebUser,
+    session: DbSession,
+    name: Annotated[str, Form()],
+    file_type: Annotated[str, Form()],
+    first_file: Annotated[str | None, Form()] = None,
+    description: Annotated[str | None, Form()] = None,
+):
+    """Start an empty folder holding one blank document."""
+    try:
+        chosen = FileType(file_type)
+    except ValueError:
+        return _redirect("/repositories", f"Unknown document type {file_type!r}.", "error")
+
+    try:
+        repository, _, _ = await repo_service.create_blank_folder_repository(
+            session,
+            name=name,
+            first_file=(first_file or "").strip() or "Untitled",
+            file_type=chosen,
+            author=user,
+            description=description or None,
+        )
+    except repo_service.RepositoryError as exc:
+        await session.rollback()
+        return _redirect("/repositories", exc.message, "error")
+
+    await session.commit()
+    return _redirect(f"/repositories/{repository.id}", "Folder created.")
+
+
+@router.post("/repositories/{repository_id}/files")
+async def add_files_to_folder(
+    repository_id: uuid.UUID,
+    user: WebUser,
+    session: DbSession,
+    files: Annotated[list[UploadFile], File()],
+    branch: Annotated[str, Form()],
+):
+    """Add or replace files in an existing folder."""
+    back = f"/repositories/{repository_id}?branch={quote(branch)}"
+
+    incoming, oversized = await _read_folder_uploads(files)
+    if oversized:
+        return _redirect(back, oversized, "error")
+    if not incoming:
+        return _redirect(back, "None of those files could be read.", "error")
+
+    try:
+        repository = await repo_service.get_repository(session, repository_id)
+        target = await repo_service.get_branch(session, repository_id, branch)
+        _, created, unusable = await repo_service.commit_files_to_folder(
+            session,
+            repository=repository,
+            branch=target,
+            author=user,
+            message=f"Add {len(incoming)} file(s)",
+            upserts=incoming,
+        )
+    except repo_service.RepositoryError as exc:
+        await session.rollback()
+        return _redirect(back, exc.message, "error")
+
+    await session.commit()
+    if not created:
+        return _redirect(back, "No changes - those files are already in the folder.", "info")
+    return _redirect(
+        back, _folder_note(f"Added {len(incoming) - len(unusable)} file(s).", unusable)
+    )
+
+
+@router.post("/repositories/{repository_id}/files/blank")
+async def add_blank_file(
+    repository_id: uuid.UUID,
+    user: WebUser,
+    session: DbSession,
+    branch: Annotated[str, Form()],
+    path: Annotated[str, Form()],
+    file_type: Annotated[str, Form()],
+):
+    """Add a new empty document inside a folder."""
+    back = f"/repositories/{repository_id}?branch={quote(branch)}"
+    try:
+        chosen = FileType(file_type)
+    except ValueError:
+        return _redirect(back, f"Unknown document type {file_type!r}.", "error")
+
+    try:
+        repository = await repo_service.get_repository(session, repository_id)
+        target = await repo_service.get_branch(session, repository_id, branch)
+        await repo_service.add_blank_file_to_folder(
+            session,
+            repository=repository,
+            branch=target,
+            path=path,
+            file_type=chosen,
+            author=user,
+        )
+    except repo_service.RepositoryError as exc:
+        await session.rollback()
+        return _redirect(back, exc.message, "error")
+
+    await session.commit()
+    return _redirect(back, "File added.")
+
+
+@router.post("/repositories/{repository_id}/files/remove")
+async def remove_file_from_folder(
+    repository_id: uuid.UUID,
+    user: WebUser,
+    session: DbSession,
+    branch: Annotated[str, Form()],
+    path: Annotated[str, Form()],
+):
+    """Remove a file from a folder, as a new commit.
+
+    The file stays in history and in every commit that contained it; only the
+    current version stops listing it.
+    """
+    back = f"/repositories/{repository_id}?branch={quote(branch)}"
+    try:
+        repository = await repo_service.get_repository(session, repository_id)
+        target = await repo_service.get_branch(session, repository_id, branch)
+        await repo_service.commit_files_to_folder(
+            session,
+            repository=repository,
+            branch=target,
+            author=user,
+            message=f"Remove {path}",
+            removals=[path],
+        )
+    except repo_service.RepositoryError as exc:
+        await session.rollback()
+        return _redirect(back, exc.message, "error")
+
+    await session.commit()
+    return _redirect(back, f"Removed {path}. Earlier versions still have it.")
 
 
 @router.post("/repositories/blank")
@@ -323,6 +459,7 @@ async def repository_detail(
             # Sorted so directories read together rather than in insertion order.
             "files": sorted(head.entries, key=lambda entry: entry.path.lower()),
             "editable_types": EDITABLE_TYPES,
+            "creatable_types": [(t.value, TYPE_LABELS[t]) for t in CREATABLE_TYPES],
             "error": request.query_params.get("error"),
         },
     )

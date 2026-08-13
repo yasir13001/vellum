@@ -53,3 +53,15 @@ def make_pdf(pages: int = 1) -> bytes:
     buffer = io.BytesIO()
     writer.write(buffer)
     return buffer.getvalue()
+
+
+# A 1x1 PNG. Images are never parsed, so the smallest valid file is enough to
+# exercise storage, hashing and listing without pulling in an imaging library.
+_TINY_PNG = bytes.fromhex(
+    "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4"
+    "890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082"
+)
+
+
+def make_png() -> bytes:
+    return _TINY_PNG

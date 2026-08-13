@@ -65,11 +65,57 @@
                      href="/api/repositories/{{ repository.id }}/content?branch={{ branch.name }}&path={{ entry.path | urlencode }}">
                     Download
                   </a>
+                  {# Removing takes the file out of the current version only; it
+                     stays in every commit that had it. #}
+                  <form method="post" action="/repositories/{{ repository.id }}/files/remove"
+                        onsubmit="return confirm('Remove {{ entry.path }} from the current version? Earlier versions keep it.')">
+                    <input type="hidden" name="branch" value="{{ branch.name }}" />
+                    <input type="hidden" name="path" value="{{ entry.path }}" />
+                    <button class="btn btn-sm btn-danger" type="submit">Remove</button>
+                  </form>
                 </td>
               </tr>
             {% endfor %}
           </tbody>
         </table>
+      </div>
+
+      <div class="folder-actions" x-data="{ adding: false }">
+        <button class="btn btn-sm" type="button" @click="adding = !adding"
+                x-text="adding ? 'Cancel' : 'Add files'">Add files</button>
+
+        <div x-show="adding" x-cloak class="grid-2" style="margin-top:0.75rem">
+          <form method="post" action="/repositories/{{ repository.id }}/files"
+                enctype="multipart/form-data">
+            <input type="hidden" name="branch" value="{{ branch.name }}" />
+            <div class="field">
+              <label for="add-files">Upload into this folder</label>
+              <input id="add-files" name="files" type="file" multiple required />
+              <p class="field-hint">
+                A file with the same name replaces that version; the old one stays in history.
+              </p>
+            </div>
+            <button class="btn btn-sm btn-primary" type="submit">Upload</button>
+          </form>
+
+          <form method="post" action="/repositories/{{ repository.id }}/files/blank">
+            <input type="hidden" name="branch" value="{{ branch.name }}" />
+            <div class="field">
+              <label for="add-blank">Or start a blank file</label>
+              <div class="row">
+                <input id="add-blank" name="path" type="text" required
+                       placeholder="notes/agenda" style="flex:1" />
+                <select name="file_type" required>
+                  {% for value, label in creatable_types %}
+                    <option value="{{ value }}">.{{ value }}</option>
+                  {% endfor %}
+                </select>
+              </div>
+              <p class="field-hint">Use / to put it in a subfolder.</p>
+            </div>
+            <button class="btn btn-sm btn-primary" type="submit">Create</button>
+          </form>
+        </div>
       </div>
     </div>
   {% endif %}
