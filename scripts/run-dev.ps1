@@ -165,7 +165,11 @@ if (-not $NoEditing) {
 
     Write-Host "  waiting for it to accept connections (first start takes a minute)..." -NoNewline
     $ready = $false
-    foreach ($i in 1..60) {
+    # 5 minutes. A cold Collabora unpacks its LibreOffice runtime, and on a
+    # memory-tight machine ForKit has been seen unresponsive for over three
+    # minutes before recovering. Timing out early leaves the app unstarted for
+    # a container that was going to be fine.
+    foreach ($i in 1..100) {
         try {
             $r = Invoke-WebRequest "http://127.0.0.1:$CollaboraPort/hosting/discovery" `
                     -TimeoutSec 4 -UseBasicParsing

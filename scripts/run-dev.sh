@@ -90,7 +90,9 @@ if [ -z "${NO_EDITING:-}" ]; then
 
     printf "  waiting for it to accept connections (first start takes a minute)"
     ready=""
-    for _ in $(seq 1 60); do
+    # 5 minutes: a cold Collabora unpacks its LibreOffice runtime, and on a
+    # memory-tight machine that can take minutes before it answers.
+    for _ in $(seq 1 100); do
         if curl -fsS -o /dev/null --max-time 4 \
              "http://127.0.0.1:${COLLABORA_PORT}/hosting/discovery"; then
             ready=1
