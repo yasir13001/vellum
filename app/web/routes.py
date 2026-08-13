@@ -483,6 +483,15 @@ async def create_commit(
     try:
         repository = await repo_service.get_repository(session, repository_id)
         target = await repo_service.get_branch(session, repository_id, branch)
+        if repository.is_folder:
+            # Reached only by a hand-made request; the page offers "Add files"
+            # instead. Say which one to use rather than failing obscurely deeper
+            # down, where a folder has no single format to validate against.
+            return _redirect(
+                back,
+                "This is a folder — use Add files to put a file into it.",
+                "error",
+            )
         _, created = await repo_service.commit_to_branch(
             session,
             repository=repository,

@@ -308,6 +308,59 @@ async def test_adding_files_to_a_single_document_repository_is_refused(
     assert "single document" in flash(response)
 
 
+async def test_a_folder_page_does_not_offer_the_single_document_commit_form(
+    client: AsyncClient,
+) -> None:
+    """Reported as "the Commit button does nothing".
+
+    The form rendered accept=".{file_type}", and a folder has no single format,
+    so the attribute came out as "." — an input no file could satisfy. The
+    button was live, the picker simply had nothing it would take. A folder's
+    equivalent is Add files, which commits per path.
+    """
+    await sign_in(client)
+    repository_id = await new_folder(client, "No Commit Form")
+
+    page = await client.get(f"/repositories/{repository_id}")
+
+    assert 'accept="."' not in page.text, "an accept attribute nothing can match"
+    assert "Save a new version" not in page.text
+    assert "Add files" in page.text, "the folder equivalent must be offered instead"
+
+
+async def test_a_document_page_still_offers_it(client: AsyncClient) -> None:
+    await sign_in(client)
+    created = await client.post(
+        "/repositories",
+        files={"file": ("Single.docx", make_docx(["One file."]))},
+        data={"name": "Single Doc"},
+        follow_redirects=True,
+    )
+    repository_id = str(created.url).split("/repositories/")[1].split("?")[0]
+
+    page = await client.get(f"/repositories/{repository_id}")
+
+    assert "Save a new version" in page.text
+    assert 'accept=".docx"' in page.text
+
+
+async def test_committing_a_single_file_to_a_folder_is_refused_clearly(
+    client: AsyncClient,
+) -> None:
+    """Reachable only by a hand-made request, but it must not fail obscurely."""
+    await sign_in(client)
+    repository_id = await new_folder(client, "Direct Post")
+
+    response = await client.post(
+        f"/repositories/{repository_id}/commits",
+        data={"branch": "main", "message": "by hand"},
+        files={"file": ("sneaky.docx", make_docx(["Bypass."]))},
+        follow_redirects=True,
+    )
+
+    assert "use Add files" in flash(response)
+
+
 @pytest.mark.parametrize(
     ("label", "path"),
     [("up", "../escape"), ("abs", "/absolute"), ("reserved", "CON"), ("illegal", "a<b")],

@@ -183,6 +183,11 @@
   </div>
 
   <div class="grid-2" style="margin-bottom:1.25rem">
+    {# A folder has no single file to replace, and no single format to accept.
+       Its equivalent is "Add files" in the listing above, which commits per
+       path. Rendering this form for a folder produced accept="." — an input no
+       file could satisfy, so the Commit button did nothing at all. #}
+    {% if not repository.is_folder %}
     <div class="card">
       <h3>Save a new version to <span class="mono">{{ branch.name }}</span></h3>
       <form method="post" action="/repositories/{{ repository.id }}/commits" enctype="multipart/form-data">
@@ -201,6 +206,7 @@
         <button class="btn btn-primary" type="submit">Commit</button>
       </form>
     </div>
+    {% endif %}
 
     <div class="card">
       <h3>Work on a copy</h3>
