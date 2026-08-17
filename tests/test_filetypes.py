@@ -85,3 +85,22 @@ def test_sniffing_never_confuses_a_document_for_an_image() -> None:
     """Both sets are sniffed by the same function; a collision would be silent."""
     for file_type, build in BUILDERS.items():
         assert sniff_file_type(build()) is file_type
+
+
+@pytest.mark.parametrize("file_type", sorted(DOCUMENT_TYPES))
+def test_the_builders_are_deterministic(file_type: FileType, monkeypatch) -> None:
+    """Two calls must produce identical bytes, or tests become weather.
+
+    Every OOXML writer stamps the current time into the package, and ZIP
+    timestamps have two-second granularity. Builds therefore usually agreed and
+    occasionally did not, which made "upload the same file twice" pass locally
+    and fail in CI about one run in three. The builders normalise it away; this
+    keeps them honest.
+    """
+    import time
+
+    first = BUILDERS[file_type]()
+    time.sleep(1.1)  # crosses a ZIP timestamp bucket
+    second = BUILDERS[file_type]()
+
+    assert first == second, f"{file_type.value} builder is not deterministic"
