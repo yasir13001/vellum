@@ -1,4 +1,4 @@
-# Collaborator + Collabora CODE for a LAN deployment.
+# Vellum + Collabora CODE for a LAN deployment.
 #
 # Set SERVER_HOST to the address other machines on the LAN use to reach this
 # box — a hostname, a .local name, or an IP. It must NOT be "localhost":

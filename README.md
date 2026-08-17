@@ -1,66 +1,125 @@
-# Collaborator
+# Vellum
 
-A self-hosted, LAN-only collaborative editor for Office documents, with **git-like
-version control** — every save is a commit, users work on branches, and changes are
-merged back with structural diffing and conflict resolution.
+**Version control for Office documents.** Self-hosted, runs on your own network,
+and treats a `.docx` the way Git treats source: every save is a commit, people
+work on branches, and changes merge back with a real diff and a conflict screen.
 
-Built following **Track A** of the project brief: real editing fidelity comes from an
-embedded open-source document engine (Collabora CODE), while this codebase owns the
-part that is actually novel — the versioning, merge workflow, and access control.
+[![CI](https://github.com/yasir13001/vellum/actions/workflows/ci.yml/badge.svg)](https://github.com/yasir13001/vellum/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
 
-## Status
+*Vellum was scraped clean and written on again, the earlier text still faintly
+there. That is what this does to documents.*
 
-| Module | Scope | State |
-|---|---|---|
-| M1 | Auth: registration, JWT sessions, roles, admin approval and password reset | ✅ done |
-| M2 | Content-addressed blob store, repositories, branches, commits | ✅ done |
-| M3 | Structural `.docx` diff engine | ✅ done |
-| M4 | Three-way merge + conflict resolution | ✅ done |
-| M5 | Web UI (Jinja2 + HTMX + Alpine.js) | ✅ done |
-| M6 | Collabora CODE integration via a WOPI host | ✅ done |
-| M7 | `.xlsx`, `.pdf`, `.pptx` handlers | ⏳ next |
-| M8 | mDNS LAN discovery + WebSocket presence | ⏳ |
-| M9 | Deployment scripts, backups, cross-platform pass | ⏳ |
+---
 
-## Stack
+## Why
 
-- **Backend:** Python 3.11+, FastAPI (async), Pydantic v2
-- **Database:** SQLAlchemy 2.0 async + Alembic. SQLite by default for a single-PC
-  pilot; switch to PostgreSQL by changing `COLLAB_DATABASE_URL` only — JSON columns
-  are declared as `JSON` with a `JSONB` variant, so no model changes are needed.
-- **Auth:** Argon2id password hashing, JWT access tokens + rotating opaque refresh tokens
-- **Frontend:** server-rendered Jinja2 with HTMX/Alpine.js (no build step)
-- **Document engine:** Collabora CODE (Docker), integrated as a WOPI host
+Shared folders lose work. `Report_final_v3_JK_REALLY_FINAL.docx` is a version
+control system built by people who did not have one, and it loses the answers to
+the questions that matter: what changed, who changed it, and what the previous
+version said.
+
+Git solves this, and refuses to help with `.docx` — a binary blob to Git is one
+opaque lump per save. Vellum unpacks the document instead and diffs its
+paragraphs, so history reads like history.
+
+```
+a3f81c22  Corrected the delivery terms        Alice   ~2 paragraphs
+7b02e5d1  Added the Q3 figures                Bilal   +1 table, ~3 cells
+23f7b325  Initial commit                      Alice
+```
+
+## What it does
+
+- **Every save is a commit.** Edit in the browser and the version is recorded,
+  with a message you can type before saving.
+- **Structural diffs, not byte diffs.** Paragraph and cell level. Re-saving a
+  document without editing it correctly reports *no content changes*, where a
+  byte diff would report the entire file as rewritten.
+- **Branch and merge.** Work on a copy, merge back, resolve conflicts on a
+  side-by-side screen. Three-way, per file.
+- **Folders.** A repository can hold a whole folder — documents, spreadsheets,
+  slides, PDFs and images — under one shared history.
+- **Revert anything.** Restoring an old version is a new commit, so the versions
+  you reverted away from stay in the log. Undo is never a dead end.
+- **Edit in the browser** through Collabora CODE, with near-perfect Office
+  fidelity, or download, edit locally, and upload.
+- **No internet required.** It runs entirely on your network.
 
 ## Quick start
 
 ```bash
-python -m venv .venv
-# Windows
-.venv\Scripts\activate
-# Linux/macOS
-source .venv/bin/activate
-
-pip install -e ".[dev]"
-cp .env.example .env          # then set COLLAB_SECRET_KEY
-
-uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+git clone https://github.com/yasir13001/vellum.git
+cd vellum
+export SERVER_HOST=192.168.1.50    # the address people will type
+export COLLAB_SECRET_KEY=$(python -c "import secrets;print(secrets.token_urlsafe(48))")
+docker compose up -d
 ```
 
-Open <http://localhost:8000/> for the web UI, or <http://localhost:8000/api/docs> for the
-interactive API.
+Open `http://192.168.1.50:8000`. The first account to register becomes the
+administrator.
 
-Binding to `0.0.0.0` is what makes the server reachable from other machines on the
-LAN. Until mDNS discovery lands (M8), clients connect via `http://<server-ip>:8000`.
-
-### Running the tests
+Without Docker, or for development:
 
 ```bash
-pytest            # whole suite
-pytest -q tests/test_auth_api.py
+python -m venv .venv
+.venv/bin/python -m pip install -e ".[dev]"    # .venv\Scripts\ on Windows
+cp .env.example .env                            # set COLLAB_SECRET_KEY
+./scripts/run-dev.sh                            # scripts\run-dev.ps1 on Windows
 ```
 
-Tests use a throwaway SQLite file per test and never touch your real database.
+Full instructions, including fixed addresses, HTTPS, backups and troubleshooting:
+**[docs/deployment.md](docs/deployment.md)**.
+
+## Documentation
+
+| | |
+|---|---|
+| [Deployment](docs/deployment.md) | Installing, configuring and backing it up |
+| [Architecture](docs/architecture.md) | The object model, diffing, merging, WOPI |
+| [Contributing](CONTRIBUTING.md) | Setting up to develop, and what a good change looks like |
+| [Security](SECURITY.md) | Reporting a vulnerability, and what this assumes |
+
+## Requirements
+
+- Python 3.11+
+- Docker, for in-browser editing. Optional otherwise.
+- Any machine on the network, Windows or Linux. Around 2 GB of RAM free if you
+  want the editor.
+
+## Status
+
+Working and in daily use, pre-1.0. Interfaces may still change.
+
+| Area | State |
+|---|---|
+| Accounts, roles, admin approval | done |
+| Blob store, repositories, branches, commits | done |
+| Structural `.docx` diff | done |
+| Three-way merge and conflict resolution | done |
+| Web UI | done |
+| In-browser editing via Collabora | done |
+| Folder repositories, images | done |
+| Search, blank documents, revert | done |
+| Structural diff for `.xlsx`, `.pptx`, `.pdf` | next |
+| mDNS discovery, live presence | planned |
+
+Around 470 tests, including real-browser tests that fail on any uncaught
+JavaScript error, and migration tests that run against a copy of a real database.
+
+## Stack
+
+Python 3.11+, FastAPI, SQLAlchemy 2.0 async, Alembic. SQLite by default;
+PostgreSQL by changing one setting. Server-rendered Jinja2 with HTMX and
+Alpine.js, so there is no build step. Collabora CODE as the editor, integrated as
+a WOPI host.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).
+
+---
 
 ## Authentication model
 
@@ -338,7 +397,7 @@ Two things have to be true for them, beyond the server running:
    browser. In an elevated PowerShell:
 
    ```powershell
-   New-NetFirewallRule -DisplayName "Collaborator app"    -Direction Inbound -Protocol TCP -LocalPort 8000 -Action Allow -Profile Private,Domain
+   New-NetFirewallRule -DisplayName "Vellum app"    -Direction Inbound -Protocol TCP -LocalPort 8000 -Action Allow -Profile Private,Domain
    New-NetFirewallRule -DisplayName "Collabora editor"    -Direction Inbound -Protocol TCP -LocalPort 9980 -Action Allow -Profile Private,Domain
    ```
 

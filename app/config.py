@@ -15,7 +15,7 @@ from typing import ClassVar
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-# Repository root (…/Collaborator), used to anchor relative default paths so the
+# Repository root (…/Vellum), used to anchor relative default paths so the
 # server behaves the same regardless of the working directory it was started in.
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -34,7 +34,7 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    app_name: str = "Collaborator"
+    app_name: str = "Vellum"
     debug: bool = False
 
     # sqlite+aiosqlite:///./collaborator.db for a single-PC pilot;

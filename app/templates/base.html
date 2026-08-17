@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>{% block title %}Collaborator{% endblock %}</title>
+    <title>{% block title %}Vellum{% endblock %}</title>
     <!-- Vendored, not CDN: this server is expected to run with no internet access. -->
     <link rel="stylesheet" href="/static/css/app.css" />
     <script src="/static/vendor/htmx.min.js" defer></script>
@@ -15,7 +15,7 @@
       <header class="topbar">
         <a class="brand" href="/repositories">
           <span class="brand-mark">C</span>
-          <span>Collaborator</span>
+          <span>Vellum</span>
         </a>
         <nav>
           <a href="/repositories" class="{{ 'active' if nav == 'repositories' }}">Documents</a>
@@ -44,7 +44,7 @@
     </main>
 
     <footer class="footer">
-      Collaborator — LAN document versioning.
+      Vellum — LAN document versioning.
       <a href="/api/docs">API</a>
     </footer>
   </body>

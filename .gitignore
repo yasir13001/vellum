@@ -29,3 +29,6 @@ htmlcov/
 .idea/
 Thumbs.db
 .DS_Store
+
+# Local database backups - real user data, never publish
+/backups/

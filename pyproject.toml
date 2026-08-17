@@ -1,5 +1,5 @@
 [project]
-name = "collaborator"
+name = "vellum"
 version = "0.1.0"
 description = "LAN-based collaborative office-document editor with git-like version control"
 requires-python = ">=3.11"
